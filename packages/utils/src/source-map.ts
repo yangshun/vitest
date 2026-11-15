@@ -273,12 +273,16 @@ function mapStackFrame(
     stack.file = options.getUrlId(stack.file)
   }
 
-  const map = options.getSourceMap?.(stack.file) as SourceMapLike | null | undefined
-  if (!map || typeof map !== 'object' || !map.version) {
-    return shouldFilter(ignoreStackEntries, stack.file) ? null : stack
+  if (shouldFilter(ignoreStackEntries, stack.file)) {
+    return null
   }
 
-  const traceMap = new DecodedMap(map, stack.file)
+  const map = options.getSourceMap?.(stack.file) as SourceMapLike | null | undefined
+  if (!map || typeof map !== 'object' || !map.version) {
+    return stack
+  }
+
+  const traceMap = decodedMapFor(stack.file, map)
   if (stack.line <= 0 || stack.column <= 0) {
     return stack
   }
@@ -310,6 +314,19 @@ function mapStackFrame(
     }
   }
   return stack
+}
+
+const decodedMaps = new Map<string, { mappings: string; decoded: DecodedMap }>()
+
+function decodedMapFor(file: string, map: SourceMapLike): DecodedMap {
+  const mappings = map.mappings ?? ''
+  const cached = decodedMaps.get(file)
+  if (cached && cached.mappings === mappings) {
+    return cached.decoded
+  }
+  const decoded = new DecodedMap(map, file)
+  decodedMaps.set(file, { mappings, decoded })
+  return decoded
 }
 
 function shouldFilter(ignoreStackEntries: (string | RegExp)[], file: string): boolean {

@@ -32,6 +32,8 @@ import { extractSourcemapFromFile } from '@vitest/utils/source-map/node'
 import mime from 'mime/lite'
 import { basename, extname, resolve } from 'pathe'
 
+const externalSourceMaps = new Map<string, object | null>()
+
 export class TestRun {
   constructor(private vitest: Vitest) {}
 
@@ -352,9 +354,18 @@ function getExternalSourceMap(project: TestProject, file: string) {
   // TODO: this uses client module graph and thus miss detects
   // inlined modules in ssr environment as if external.
   const mod = project.vite.moduleGraph.getModuleById(file)
-  if (!mod?.transformResult && existsSync(file)) {
-    const code = readFileSync(file, 'utf-8')
-    const result = extractSourcemapFromFile(code, file)
-    return result?.map
+  if (mod?.transformResult) {
+    return
   }
+  if (externalSourceMaps.has(file)) {
+    return externalSourceMaps.get(file) ?? undefined
+  }
+  if (!existsSync(file)) {
+    externalSourceMaps.set(file, null)
+    return
+  }
+  const code = readFileSync(file, 'utf-8')
+  const map = extractSourcemapFromFile(code, file)?.map ?? null
+  externalSourceMaps.set(file, map)
+  return map ?? undefined
 }
