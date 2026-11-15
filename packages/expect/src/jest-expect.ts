@@ -164,8 +164,8 @@ export const JestChaiExpect: ChaiPlugin = (chai, utils) => {
     const actual = this._obj
     const pass = jestEquals(actual, expected, [...customTesters, iterableEquality, subsetEquality])
     const isNot = utils.flag(this, 'negate') as boolean
-    const { subset: actualSubset, stripped } = getObjectSubset(actual, expected, customTesters)
     if ((pass && isNot) || (!pass && !isNot)) {
+      const { subset: actualSubset, stripped } = getObjectSubset(actual, expected, customTesters)
       const msg = utils.getMessage(this, [
         pass,
         'expected #{this} to match object #{exp}',
