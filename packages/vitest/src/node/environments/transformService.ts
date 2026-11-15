@@ -24,7 +24,7 @@ import type { VitestResolver } from '../resolver'
 import type { ResolvedConfig } from '../types/config'
 import { hash } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { isExternalUrl, unwrapId } from '@vitest/utils/helpers'
 import { join } from 'pathe'
 import c from 'tinyrainbow'
@@ -305,13 +305,31 @@ export class ModuleTransformService {
       return memoryCacheKey
     }
 
+    const file = moduleGraphModule.file
+    if (file && !isVirtualFile(file)) {
+      const recorded = this.fsCache.readSourceStat(this.config, environment, moduleId)
+      if (recorded) {
+        try {
+          const st = await stat(file)
+          if (st.size === recorded.size && Math.round(st.mtimeMs) === recorded.mtimeMs) {
+            this.fsCache.noteMemoryCache(environment, moduleId, recorded.cachePath)
+            return recorded.cachePath
+          }
+        } catch {}
+      }
+    }
+
     const fileContent = await this.readFileContentToCache(environment, moduleGraphModule)
-    return this.fsCache.generateCachePath(
+    const cachePath = this.fsCache.generateCachePath(
       this.config,
       environment,
       moduleGraphModule.id!,
       fileContent,
     )
+    if (cachePath && file && !isVirtualFile(file)) {
+      this.fsCache.rememberSourceStat(this.config, environment, moduleId, file, cachePath)
+    }
+    return cachePath
   }
 
   private async readFileContentToCache(

@@ -4,7 +4,7 @@ import type { ModuleType, VitestFetchResult } from '../../types/general'
 import type { Vitest } from '../core'
 import type { ResolvedConfig } from '../types/config'
 import { hash } from 'node:crypto'
-import fs, { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { parse, stringify } from 'flatted'
 import { basename, dirname, join } from 'pathe'
@@ -22,6 +22,14 @@ const cacheComment = '\n//# vitestCache='
 const cacheCommentLength = cacheComment.length
 
 const METADATA_FILE = '_metadata.json'
+const SOURCE_STATS_FILE = '_source-stats.json'
+
+interface SourceStatRecord {
+  mtimeMs: number
+  size: number
+  cacheFile: string
+  identity: string
+}
 
 interface CacheManifest extends ManifestContent {
   name: string
@@ -88,6 +96,9 @@ export class FileSystemModuleCache {
   >()
   private manifests = new Map<string, ManifestState>()
   private manifestEntries = new WeakMap<DevEnvironment, ManifestEntries>()
+  // cache root -> environment name -> module id -> stat recorded with the cache file
+  private sourceStats = new Map<string, Record<string, Record<string, SourceStatRecord>>>()
+  private sourceStatsDirty = new Set<string>()
 
   constructor(private vitest: Vitest) {
     this.rootCache =
@@ -131,6 +142,10 @@ export class FileSystemModuleCache {
     ]
     const uniquePaths = Array.from(new Set(fsCachePaths))
     uniquePaths.forEach(forgetCacheDirTag)
+    for (const directory of uniquePaths) {
+      this.sourceStats.delete(directory)
+      this.sourceStatsDirty.delete(directory)
+    }
     await Promise.all(uniquePaths.map((directory) => removeDirectory(directory)))
     if (log) {
       this.vitest.logger.log(`[cache] cleared fs module cache at ${uniquePaths.join(', ')}`)
@@ -324,39 +339,11 @@ export class FileSystemModuleCache {
     return cacheRoot
   }
 
-  generateCachePath(
+  private cacheKeyParts(
     vitestConfig: ResolvedConfig,
     environment: DevEnvironment,
     id: string,
-    fileContent: string,
-  ): string | null {
-    const cacheRoot = this.getCacheRoot(vitestConfig)
-    if (cacheRoot == null) {
-      return null
-    }
-
-    // bail out if file has a glob import because it depends on other files
-    // TODO: figure out a way to still support it
-    if (hasGlobImport(fileContent, environment.config.consumer)) {
-      this.saveMemoryCache(environment, id, null)
-      debugMemory?.(`${c.yellow('[write]')} ${id} was bailed out because it has a glob import`)
-      return null
-    }
-
-    let hashString = ''
-
-    for (const generator of this.fsCacheKeyGenerators.get(vitestConfig) || []) {
-      const result = generator({ environment, id, sourceCode: fileContent })
-      if (typeof result === 'string') {
-        hashString += result
-      }
-      if (result === false) {
-        this.saveMemoryCache(environment, id, null)
-        debugMemory?.(`${c.yellow('[write]')} ${id} was bailed out by a custom generator`)
-        return null
-      }
-    }
-
+  ): { environmentHash: string; coverageAffectsCache: string; optimizerHash: string } {
     const config = environment.config
     // coverage provider is dynamic, so we also clear the whole cache if
     // vitest.enableCoverage/vitest.disableCoverage is called
@@ -412,6 +399,169 @@ export class FileSystemModuleCache {
     const optimizerHash = depsOptimizer
       ? environment.config.cacheDir + depsOptimizer.metadata.browserHash
       : ''
+
+    return { environmentHash, coverageAffectsCache, optimizerHash }
+  }
+
+  private cacheIdentity(
+    vitestConfig: ResolvedConfig,
+    environment: DevEnvironment,
+    id: string,
+  ): string {
+    const { environmentHash, coverageAffectsCache, optimizerHash } = this.cacheKeyParts(
+      vitestConfig,
+      environment,
+      id,
+    )
+    return `${environmentHash}\0${coverageAffectsCache}\0${optimizerHash}`
+  }
+
+  private hasCustomCacheKey(vitestConfig: ResolvedConfig): boolean {
+    return (this.fsCacheKeyGenerators.get(vitestConfig)?.size ?? 0) > 0
+  }
+
+  /**
+   * A previous run already hashed this id. When the file's size and mtime are
+   * unchanged and the non-content key material matches, the cache file name is
+   * the same one hashing would produce.
+   */
+  readSourceStat(
+    vitestConfig: ResolvedConfig,
+    environment: DevEnvironment,
+    id: string,
+  ): { cachePath: string; mtimeMs: number; size: number } | null {
+    if (this.hasCustomCacheKey(vitestConfig)) {
+      return null
+    }
+    const cacheRoot = this.getCacheRoot(vitestConfig)
+    if (cacheRoot == null) {
+      return null
+    }
+    const record = this.loadSourceStats(cacheRoot)[environment.name]?.[id]
+    if (!record || record.identity !== this.cacheIdentity(vitestConfig, environment, id)) {
+      return null
+    }
+    return {
+      cachePath: join(cacheRoot, record.cacheFile),
+      mtimeMs: record.mtimeMs,
+      size: record.size,
+    }
+  }
+
+  noteMemoryCache(environment: DevEnvironment, id: string, cachePath: string): void {
+    this.saveMemoryCache(environment, id, cachePath)
+  }
+
+  rememberSourceStat(
+    vitestConfig: ResolvedConfig,
+    environment: DevEnvironment,
+    id: string,
+    file: string,
+    cachePath: string,
+  ): void {
+    if (this.hasCustomCacheKey(vitestConfig)) {
+      return
+    }
+    const cacheRoot = this.getCacheRoot(vitestConfig)
+    if (cacheRoot == null || !cachePath.startsWith(`${cacheRoot}/`)) {
+      return
+    }
+    let st: ReturnType<typeof statSync>
+    try {
+      st = statSync(file)
+    } catch {
+      return
+    }
+    const data = this.loadSourceStats(cacheRoot)
+    const env = (data[environment.name] ??= {})
+    const next: SourceStatRecord = {
+      mtimeMs: Math.round(st.mtimeMs),
+      size: st.size,
+      cacheFile: cachePath.slice(cacheRoot.length + 1),
+      identity: this.cacheIdentity(vitestConfig, environment, id),
+    }
+    const prev = env[id]
+    if (
+      prev &&
+      prev.mtimeMs === next.mtimeMs &&
+      prev.size === next.size &&
+      prev.cacheFile === next.cacheFile &&
+      prev.identity === next.identity
+    ) {
+      return
+    }
+    env[id] = next
+    this.sourceStatsDirty.add(cacheRoot)
+  }
+
+  private loadSourceStats(cacheRoot: string): Record<string, Record<string, SourceStatRecord>> {
+    const cached = this.sourceStats.get(cacheRoot)
+    if (cached) {
+      return cached
+    }
+    let data: Record<string, Record<string, SourceStatRecord>> = {}
+    try {
+      data = JSON.parse(readFileSync(join(cacheRoot, SOURCE_STATS_FILE), 'utf-8'))
+    } catch {}
+    this.sourceStats.set(cacheRoot, data)
+    return data
+  }
+
+  private async writeSourceStats(): Promise<void> {
+    await Promise.all(
+      Array.from(this.sourceStatsDirty, async (cacheRoot) => {
+        const data = this.sourceStats.get(cacheRoot)
+        if (!data) {
+          return
+        }
+        try {
+          await atomicWriteFile(join(cacheRoot, SOURCE_STATS_FILE), JSON.stringify(data))
+        } catch (error) {
+          debugFs?.(`failed to write source stats ${cacheRoot}: ${error}`)
+        }
+      }),
+    )
+    this.sourceStatsDirty.clear()
+  }
+
+  generateCachePath(
+    vitestConfig: ResolvedConfig,
+    environment: DevEnvironment,
+    id: string,
+    fileContent: string,
+  ): string | null {
+    const cacheRoot = this.getCacheRoot(vitestConfig)
+    if (cacheRoot == null) {
+      return null
+    }
+
+    // bail out if file has a glob import because it depends on other files
+    // TODO: figure out a way to still support it
+    if (hasGlobImport(fileContent, environment.config.consumer)) {
+      this.saveMemoryCache(environment, id, null)
+      debugMemory?.(`${c.yellow('[write]')} ${id} was bailed out because it has a glob import`)
+      return null
+    }
+
+    let hashString = ''
+
+    for (const generator of this.fsCacheKeyGenerators.get(vitestConfig) || []) {
+      const result = generator({ environment, id, sourceCode: fileContent })
+      if (typeof result === 'string') {
+        hashString += result
+      }
+      if (result === false) {
+        this.saveMemoryCache(environment, id, null)
+        debugMemory?.(`${c.yellow('[write]')} ${id} was bailed out by a custom generator`)
+        return null
+      }
+    }
+
+    const { environmentHash, coverageAffectsCache, optimizerHash } = this.cacheKeyParts(
+      vitestConfig,
+      environment,
+      id,
+    )
 
     hashString += id + fileContent + environmentHash + coverageAffectsCache + optimizerHash
 
@@ -479,9 +629,10 @@ export class FileSystemModuleCache {
   }
 
   async writeManifests(): Promise<void> {
-    await Promise.all(
-      Array.from(this.manifests.values(), (manifest) => this.writeManifest(manifest)),
-    )
+    await Promise.all([
+      ...Array.from(this.manifests.values(), (manifest) => this.writeManifest(manifest)),
+      this.writeSourceStats(),
+    ])
   }
 
   private async writeManifest(manifest: ManifestState): Promise<void> {
