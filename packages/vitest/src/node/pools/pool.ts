@@ -4,6 +4,7 @@ import type { Logger } from '../logger'
 import type { StateManager } from '../state'
 import type { PoolOptions, PoolTask, WorkerResponse } from './types'
 import { PoolRunner } from './poolRunner'
+import { createMethodsRPC } from './rpc'
 import { stopWatchdog } from './watchdog'
 import { ForksPoolWorker } from './workers/forksWorker'
 import { ThreadsPoolWorker } from './workers/threadsWorker'
@@ -124,6 +125,20 @@ export class Pool {
 
       runner.on('message', onFinished)
       runner.on('error', onTaskError)
+
+      // forks/threads otherwise transform each static import only after the
+      // worker asks for it. Starting the walk now overlaps process spawn and
+      // environment setup. Not awaited: waiting would put the transforms back
+      // on the critical path.
+      if (task.worker === 'forks' || task.worker === 'threads') {
+        const files = task.context.files.map((file) => file.filepath)
+        void createMethodsRPC(task.project, {
+          cacheFs: task.worker === 'forks',
+          collect: method === 'collect',
+        })
+          .prewarmModuleGraph(viteEnvironmentName(task), files)
+          .catch(() => {})
+      }
 
       if (!runner.isStarted) {
         const id = setTimeout(
@@ -384,4 +399,18 @@ function deepEqual(obj1: any, obj2: any): boolean {
   }
 
   return true
+}
+
+const clientEnvironments = new Set(['jsdom', 'happy-dom'])
+
+function viteEnvironmentName(task: PoolTask): string {
+  const name = task.context.environment.name
+  const environments = task.project.vite.environments
+  if (clientEnvironments.has(name) && environments.client) {
+    return 'client'
+  }
+  if (environments[name]) {
+    return name
+  }
+  return 'ssr'
 }
