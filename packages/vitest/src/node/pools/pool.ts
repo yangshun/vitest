@@ -22,6 +22,7 @@ const MAX_CLEANUP_DELAY = 100
 // options that run user code or open a port as soon as the worker spawns
 const PRELOAD_OPTIONS_RE =
   /(?:^|[\s"])(?:-r|--(?:require|import|(?:experimental-)?loader|inspect|experimental-(?:default-)?config-file))/
+const PROFILE_OPTIONS_RE = /(?:^|[\s"])--(?:cpu-|heap-)?prof/
 
 interface Options {
   distPath: string
@@ -507,12 +508,16 @@ function withResolvers() {
   return resolver
 }
 
-function canSpawnEarly({ worker, isolate, project, env }: PoolTask): boolean {
+function canSpawnEarly({ worker, isolate, project, env, execArgv }: PoolTask): boolean {
   if (!isolate || (worker !== 'forks' && worker !== 'threads')) {
     return false
   }
   // nothing else should use the CPU while a benchmark is running
   if (project.config.benchmark.enabled) {
+    return false
+  }
+  // a waiting worker adds its idle time to the profile
+  if ([...execArgv, env.NODE_OPTIONS ?? ''].some((options) => PROFILE_OPTIONS_RE.test(options))) {
     return false
   }
   return !hasPreloadOptions(project.config.execArgv, env)

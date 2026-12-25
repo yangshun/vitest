@@ -1,5 +1,5 @@
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'pathe'
 import { expect, onTestFinished, test } from 'vitest'
 import { runInlineTests, StableTestFileOrderSorter, useTmpFS } from '#test-utils'
@@ -104,6 +104,46 @@ test('the next worker does not spawn while a benchmark is running', async () => 
     }
   `)
   expect(getWorkers()).toBe(2)
+})
+
+test('the next worker does not spawn while a worker is profiled', async () => {
+  const { marker, getWorkers } = markWorker(2)
+  const { root: profiles } = useTmpFS({})
+
+  const { stderr, testTree } = await runInlineTests(
+    {
+      '1-first.test.js': `
+        import { existsSync } from 'node:fs'
+        import { expect, test } from 'vitest'
+
+        test('runs alone', async () => {
+          await new Promise((resolve) => setTimeout(resolve, 200))
+          expect(existsSync(${JSON.stringify(marker)})).toBe(false)
+        })
+      `,
+      '2-second.test.js': idsTest,
+    },
+    {
+      pool: 'threads',
+      maxWorkers: 1,
+      execArgv: ['--cpu-prof', `--cpu-prof-dir=${profiles}`],
+      sequence: { sequencer: StableTestFileOrderSorter },
+    },
+  )
+
+  expect(stderr).toBe('')
+  expect(testTree()).toMatchInlineSnapshot(`
+    {
+      "1-first.test.js": {
+        "runs alone": "passed",
+      },
+      "2-second.test.js": {
+        "ids": "passed",
+      },
+    }
+  `)
+  expect(getWorkers()).toBe(2)
+  expect(readdirSync(profiles).filter((file) => file.endsWith('.cpuprofile'))).toHaveLength(2)
 })
 
 test.for(['forks', 'threads'] as const)(
