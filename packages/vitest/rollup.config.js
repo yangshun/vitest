@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { builtinModules, createRequire } from 'node:module'
+import nodePath from 'node:path'
 import { fileURLToPath } from 'node:url'
 import commonjs from '@rollup/plugin-commonjs'
 import json from '@rollup/plugin-json'
@@ -119,7 +120,8 @@ export default ({ watch }) =>
         chunkFileNames: 'chunks/[name].[hash].js',
         // hoisted imports make Node resolve the same packages again from every entry
         hoistTransitiveImports: false,
-        manualChunks(id) {
+        onlyExplicitManualChunks: true,
+        manualChunks(id, { getModuleInfo }) {
           // `tinyrainbow`'s default export is a single mutable color object whose
           // `isColorSupported` flag and formatters are toggled at runtime (e.g.
           // `disableDefaultColors()`). If it is inlined into several chunks each
@@ -127,8 +129,9 @@ export default ({ watch }) =>
           // the others. Pin it to ONE shared chunk so every consumer in a process
           // mutates the same instance.
           if (/[\\/]tinyrainbow[\\/]/.test(id)) {
-            return 'tinyrainbow'
+            return 'common'
           }
+          return getWorkerChunk(id, getModuleInfo)
         },
       },
       external: runtimeExternal,
@@ -185,6 +188,40 @@ export default ({ watch }) =>
       ],
     },
   ])
+
+// Vitest starts a worker for every test file, and each file that the worker loads makes the
+// start slower. Rollup creates a chunk for every combination of entries that share a module,
+// so here the modules of the workers share chunks if it doesn't add much code to other entries.
+function getWorkerChunk(id, getModuleInfo) {
+  // `paths.ts` depends on its location, the browser orchestrator loads only `traces.ts`
+  if (id === getEntryId('path') || id === getEntryId('traces')) {
+    return
+  }
+
+  const loaders = new Set([id])
+  for (const loader of loaders) {
+    getModuleInfo(loader).importers.forEach((importer) => loaders.add(importer))
+  }
+  const isLoadedBy = (...names) => names.some((name) => loaders.has(getEntryId(name)))
+
+  const isWorkerModule = isLoadedBy('workers/forks') && isLoadedBy('workers/threads')
+  if (!isWorkerModule || !isLoadedBy('node', 'browser', 'workers/vmForks')) {
+    return
+  }
+  if (isLoadedBy('cli', 'config')) {
+    return 'common'
+  }
+  // the browser loads these chunks, so they cannot have modules that need Node.js
+  if (isLoadedBy('index', 'browser')) {
+    return isLoadedBy('workers/vmForks') ? 'shared' : 'runner'
+  }
+  return isLoadedBy('node', 'module-evaluator', 'workers/runVmTests') ? 'worker-utils' : 'worker'
+}
+
+function getEntryId(name) {
+  // Rollup ids are native paths
+  return nodePath.resolve(dir, entries[name])
+}
 
 function licensePlugin() {
   return license({
