@@ -235,7 +235,17 @@ export function createPool(ctx: Vitest): ProcessPool {
       !ctx.isCancelling &&
       !ctx._traces.isEnabled()
     ) {
-      pool.prepareRerun(lastTask, method)
+      const { project, context } = lastTask
+      pool.prepareRerun(lastTask, method, {
+        // with several environments, the next file can need any of them
+        preloadEnvironment: taskGroups.every(({ tasks }) =>
+          tasks.every(
+            (task) =>
+              task.project !== project ||
+              task.context.environment.name === context.environment.name,
+          ),
+        ),
+      })
     }
 
     const errors = results

@@ -284,7 +284,11 @@ export class Pool {
   /**
    * Keeps a worker ready for the next run, it is used only if its options are still the same.
    */
-  prepareRerun(task: PoolTask, method: 'run' | 'collect'): void {
+  prepareRerun(
+    task: PoolTask,
+    method: 'run' | 'collect',
+    options: { preloadEnvironment: boolean },
+  ): void {
     if (
       !this._isClosed &&
       !this._isCancelling &&
@@ -293,11 +297,15 @@ export class Pool {
       // the env file can change before the next run
       !task.execArgv.some((option) => option.startsWith('--env-file'))
     ) {
-      this.spawnSpareRunner(task, method)
+      this.spawnSpareRunner(task, method, options)
     }
   }
 
-  private spawnSpareRunner(task: PoolTask, method: 'run' | 'collect'): void {
+  private spawnSpareRunner(
+    task: PoolTask,
+    method: 'run' | 'collect',
+    options?: { preloadEnvironment: boolean },
+  ): void {
     const runner = this.getPoolRunner(task, method)
     const spare: SpareRunner = {
       task,
@@ -312,13 +320,19 @@ export class Pool {
     }
     this.spares.push(spare)
     runner.on('error', spare.discard)
-    runner.spawn().catch(spare.discard)
+    runner.spawn(options).catch(spare.discard)
   }
 
   private takeSpareRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner | undefined {
-    const spare = this.spares.find(
-      (spare) => spare.method === method && isEqualSpawn(spare.task, task),
+    const { name } = task.context.environment
+    const spares = this.spares.filter(
+      (spare) =>
+        spare.method === method &&
+        isEqualSpawn(spare.task, task) &&
+        // a test should not see the modules of another environment
+        (spare.runner.preloadedEnvironment ?? name) === name,
     )
+    const spare = spares.find((spare) => spare.runner.preloadedEnvironment === name) ?? spares[0]
     if (!spare) {
       // spares of the current run match its tasks, so these are left from the previous one
       this.discardSpares()

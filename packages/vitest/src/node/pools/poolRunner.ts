@@ -61,6 +61,8 @@ export class PoolRunner {
 
   public readonly project: TestProject
   public environment: ContextTestEnvironment
+  /** The environment whose package is loaded before the worker starts. */
+  public preloadedEnvironment: string | undefined
 
   private _lastTestFiles: string[]
   private _prewarming: Promise<void> | undefined
@@ -209,12 +211,12 @@ export class PoolRunner {
   /**
    * Starts the process or the thread, `start` prepares it for the test file.
    */
-  spawn(): Promise<void> {
-    this._spawning ??= this.spawnWorker()
+  spawn(options: { preloadEnvironment: boolean } = { preloadEnvironment: true }): Promise<void> {
+    this._spawning ??= this.spawnWorker(options.preloadEnvironment)
     return this._spawning
   }
 
-  private async spawnWorker(): Promise<void> {
+  private async spawnWorker(preloadEnvironment: boolean): Promise<void> {
     await this._traces.$(
       `vitest.${this.worker.name}.start`,
       { context: this._otel?.workerContext },
@@ -227,11 +229,12 @@ export class PoolRunner {
     this.worker.on('exit', this.emitUnexpectedExit)
     this.worker.on('message', this.emitWorkerMessage)
 
-    if (this.canPreloadEnvironment()) {
+    if (preloadEnvironment && this.canPreloadEnvironment()) {
+      this.preloadedEnvironment = this.environment.name
       this.postMessage({
         __vitest_worker_request__: true,
         type: 'preload',
-        environment: this.environment.name,
+        environment: this.preloadedEnvironment,
       })
     }
   }

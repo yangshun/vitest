@@ -1,3 +1,4 @@
+import type { TestModule } from 'vitest/node'
 import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { resolve } from 'node:path'
 import { createDefer } from '@vitest/utils/helpers'
@@ -32,6 +33,10 @@ async function rerun({ ctx }: Pick<RunResult, 'ctx'>) {
     await ctx!.globTestSpecifications(),
   )
   expect(unhandledErrors).toEqual([])
+  return getInfo(testModules)
+}
+
+function getInfo(testModules: readonly TestModule[]) {
   return testModules
     .flatMap((module) => [...module.children.allTests()])
     .map((testCase) => (testCase.meta() as { info?: string }).info)
@@ -150,4 +155,41 @@ test.for(['forks', 'threads'] as const)('%s: a rerun can be cancelled', async (p
       Array.from(module.children.allTests(), (testCase) => testCase.result().state),
     ),
   ).toEqual(['skipped', 'skipped'])
+})
+
+const environmentTest = `
+import { createRequire } from 'node:module'
+import { test } from 'vitest'
+
+test('environment', ({ task }) => {
+  const modules = Object.keys(createRequire(import.meta.url).cache)
+  task.meta.info = [
+    typeof window === 'undefined' ? 'node' : 'jsdom',
+    modules.some((file) => file.split(/[\\\\/]/).includes('jsdom')) ? 'with jsdom' : 'without jsdom',
+  ].join(' ')
+})
+`
+
+test('a rerun does not see the packages of another environment', async () => {
+  const { ctx, fs, stderr } = await runInlineTests(
+    {
+      'dom.test.js': `// @vitest-environment jsdom\n${environmentTest}`,
+      'node.test.js': environmentTest,
+    },
+    // the worker has the same variables in every run
+    { pool: 'forks', maxWorkers: 1, watch: true, env: { NODE_DISABLE_COMPILE_CACHE: '1' } },
+  )
+  expect(stderr).toBe('')
+
+  const run = async (file: string) => {
+    const { testModules } = await ctx!.runTestSpecifications(
+      ctx!.getModuleSpecifications(fs.resolveFile(file)),
+    )
+    return getInfo(testModules.filter((module) => module.relativeModuleId === file))
+  }
+
+  expect(await run('dom.test.js')).toEqual(['jsdom with jsdom'])
+  expect(await run('node.test.js')).toEqual(['node without jsdom'])
+  expect(await run('node.test.js')).toEqual(['node without jsdom'])
+  expect(await run('dom.test.js')).toEqual(['jsdom with jsdom'])
 })

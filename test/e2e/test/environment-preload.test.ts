@@ -76,3 +76,41 @@ test.for([
     '3.test.js': { dom: 'passed' },
   })
 })
+
+const modulesTest = `
+import { createRequire } from 'node:module'
+import { expect, test } from 'vitest'
+
+test('modules', () => {
+  const modules = Object.keys(createRequire(import.meta.url).cache)
+  expect(modules.some((file) => file.split(/[\\\\/]/).includes('jsdom'))).toBe(typeof window !== 'undefined')
+})
+`
+
+test.for([
+  ['comments', {}],
+  [
+    'projects',
+    {
+      projects: [
+        { test: { name: 'node', include: ['*.test.js'] } },
+        { test: { name: 'dom', include: ['*.test.js'], environment: 'jsdom' } },
+      ],
+    },
+  ],
+] as const)('environments from %s are preloaded only for their files', async ([, config]) => {
+  const { stderr, results } = await runInlineTests(
+    {
+      '1.test.js': modulesTest,
+      '2.test.js': `// @vitest-environment jsdom\n${modulesTest}`,
+      '3.test.js': modulesTest,
+      '4.test.js': `// @vitest-environment jsdom\n${modulesTest}`,
+      '5.test.js': modulesTest,
+      'vitest.config.js': `export default { test: ${JSON.stringify(config)} }`,
+    },
+    { pool: 'forks', maxWorkers: 2 },
+  )
+
+  expect(stderr).toBe('')
+  expect(results.every((module) => module.ok())).toBe(true)
+})
