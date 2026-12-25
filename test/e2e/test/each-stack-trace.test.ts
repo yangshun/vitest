@@ -62,3 +62,52 @@ test('each case of a parameterized test has the location and the timeout error o
     ]
   `)
 })
+
+test('task locations are found in files with special characters and in helpers', async () => {
+  const content = `
+    import { describe, test, vi } from 'vitest'
+    import { defineTest, defineHelperTest } from './basic.helper.js'
+
+    describe('suite', () => {
+      test('test', () => {})
+      test.each([1, 2])('each %i', () => {})
+    })
+    defineTest('from another file')
+    vi.defineHelper(() => test('from a helper', () => {}))()
+    defineHelperTest('from a helper of another file')
+  `
+  const { ctx, stderr } = await runInlineTests(
+    {
+      'basic.helper.js': `
+        import { test, vi } from 'vitest'
+        export const defineTest = name => test(name, () => {})
+        export const defineHelperTest = vi.defineHelper(name => test(name, () => {}))
+      `,
+      'basic.test.js': content,
+      'with (space) é.test.js': content,
+    },
+    { includeTaskLocation: true },
+  )
+
+  expect(stderr).toBe('')
+  const locations = ctx!.state
+    .getTestModules()
+    .map((testModule) =>
+      [...testModule.children.allSuites(), ...testModule.children.allTests()].map(
+        ({ name, location }) => `${name}: ${location?.line}:${location?.column}`,
+      ),
+    )
+  expect(locations).toHaveLength(2)
+  expect(locations[1]).toEqual(locations[0])
+  expect(locations[0]).toMatchInlineSnapshot(`
+    [
+      "suite: 5:5",
+      "test: 6:7",
+      "each 1: 7:24",
+      "each 2: 7:24",
+      "from another file: 9:5",
+      "from a helper: 10:59",
+      "from a helper of another file: 11:5",
+    ]
+  `)
+})

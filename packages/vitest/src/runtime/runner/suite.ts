@@ -1,3 +1,4 @@
+import type { ParsedStack } from '@vitest/utils'
 import type { InspectOptions } from '@vitest/utils/display'
 import type { UserFixtures } from './fixture'
 import type {
@@ -193,7 +194,7 @@ let defaultSuite: SuiteCollector
 let currentTestFilepath: string
 // The cases of one `.each` or `.for` call are all defined at the same place,
 // so they share the stack trace of the first case
-let casesStackTrace: { error?: Error } | undefined
+let casesStackTrace: { error?: Error; frame?: ParsedStack } | undefined
 
 function assert(condition: any, message: string) {
   if (!condition) {
@@ -465,8 +466,12 @@ function createSuiteCollector(
     }
 
     if (runner.config.includeTaskLocation) {
-      const stack = findTestFileStackTrace(currentTestFilepath, stackTraceError)
+      const stack =
+        casesStackTrace?.frame ?? findTestFileStackTrace(currentTestFilepath, stackTraceError)
       if (stack) {
+        if (casesStackTrace) {
+          casesStackTrace.frame = stack
+        }
         task.location = {
           line: stack.line,
           column: stack.column,
@@ -547,7 +552,8 @@ function createSuiteCollector(
       tags: unique([...(parentTask?.tags || []), ...suiteTags]),
     }
 
-    if (runner && includeLocation && runner.config.includeTaskLocation) {
+    // the default suite is not defined in the test file
+    if (runner && defaultSuite && includeLocation && runner.config.includeTaskLocation) {
       const limit = Error.stackTraceLimit
       Error.stackTraceLimit = 15
       const error = new Error('stacktrace')
