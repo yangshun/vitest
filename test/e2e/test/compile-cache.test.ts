@@ -1,5 +1,6 @@
 import type { TestModule } from 'vitest/node'
 import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import { readModuleCacheFolders, runInlineTests, runVitest, runVitestCli } from '../../test-utils'
@@ -202,6 +203,93 @@ test('NODE_V8_COVERAGE keeps the shared compile cache off', async () => {
 
   expect(stderr).toBe('')
   expect(probeResults(results)).toEqual(['cache off, variables 0'])
+})
+
+function probeProjects(count: number, configs: Record<string, string>) {
+  return Object.fromEntries(
+    Object.entries(configs).flatMap(([name, config]) => [
+      [`${name}/vitest.config.js`, `export default ${config}`],
+      ...Object.entries(probeFiles(count)).map(([file, code]) => [`${name}/${file}`, code]),
+    ]),
+  )
+}
+
+function probeResultsByProject(modules: readonly TestModule[]) {
+  const names = [...new Set(modules.map((module) => module.project.name))].sort()
+  return Object.fromEntries(
+    names.map((name) => [
+      name,
+      probeResults(modules.filter((module) => module.project.name === name)),
+    ]),
+  )
+}
+
+test.for([
+  [true, 2, `${cacheWithManyFiles}, variables 0`],
+  [true, 1, 'cache off, variables 0'],
+  [false, 2, `${cacheWithManyFiles}, variables 0`],
+  [false, 1, 'cache off, variables 0'],
+] as const)(
+  'first run of two projects with fsModuleCache: %s and %i test files each: %s',
+  async ([fsModuleCache, count, expected]) => {
+    const fsModuleCachePath = join(tmpdir(), `vitest-module-cache-${crypto.randomUUID()}`)
+    onTestFinished(() => rmSync(fsModuleCachePath, { recursive: true, force: true }))
+    const { stderr, results } = await runInlineTests(
+      probeProjects(count, {
+        a: `{ test: { execArgv: ['--conditions=custom'] } }`,
+        b: '{}',
+      }),
+      {
+        projects: ['./a', './b'],
+        maxWorkers: 1,
+        fsModuleCache,
+        $cliOptions: { fsModuleCachePath },
+      },
+    )
+
+    expect(stderr).toBe('')
+    expect(results).toHaveLength(count * 2)
+    expect(probeResultsByProject(results)).toEqual({ a: [expected], b: [expected] })
+  },
+)
+
+test('projects with their own fsModuleCachePath do not share the compile cache', async () => {
+  const config = `{ test: { fsModuleCachePath: './node_modules/.test-module-cache' } }`
+  const { stderr, results } = await runInlineTests(probeProjects(2, { a: config, b: config }), {
+    projects: ['./a', './b'],
+    maxWorkers: 1,
+    fsModuleCache: true,
+  })
+
+  expect(stderr).toBe('')
+  expect(probeResultsByProject(results)).toEqual({
+    a: ['cache off, variables 0'],
+    b: ['cache off, variables 0'],
+  })
+})
+
+test('projects can opt out of the shared compile cache', async () => {
+  const ownCache = join(tmpdir(), `vitest-compile-cache-${crypto.randomUUID()}`)
+  onTestFinished(() => rmSync(ownCache, { recursive: true, force: true }))
+  const { stderr, results } = await runInlineTests(
+    probeProjects(4, {
+      disabled: `{ test: { env: { NODE_DISABLE_COMPILE_CACHE: '1' } } }`,
+      own: `{ test: { env: { NODE_COMPILE_CACHE: ${JSON.stringify(ownCache)} } } }`,
+      shared: '{}',
+    }),
+    {
+      projects: ['./disabled', './own', './shared'],
+      maxWorkers: 1,
+      fsModuleCache: false,
+    },
+  )
+
+  expect(stderr).toBe('')
+  expect(probeResultsByProject(results)).toEqual({
+    disabled: ['cache off, variables 0'],
+    own: ['cache on, variables 1'],
+    shared: [`${cacheWithManyFiles}, variables 0`],
+  })
 })
 
 const persistentCache = {

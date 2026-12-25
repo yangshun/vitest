@@ -82,7 +82,7 @@ export function createPool(ctx: Vitest): ProcessPool {
 
     const projectEnvs = new WeakMap<TestProject, Partial<NodeJS.ProcessEnv>>()
     const projectExecArgvs = new WeakMap<TestProject, string[]>()
-    const compileCacheFiles = countCompileCacheFiles(specs)
+    const compileCacheFiles = countCompileCacheFilesPerWorker(specs)
 
     for (const group of groups) {
       if (!group) {
@@ -141,7 +141,7 @@ export function createPool(ctx: Vitest): ProcessPool {
             // the coverage of cached code is not precise
             !env.NODE_V8_COVERAGE
           ) {
-            const compileCacheDir = getCompileCacheDir(project, compileCacheFiles.get(project) ?? 0)
+            const compileCacheDir = getCompileCacheDir(project, compileCacheFiles)
             if (compileCacheDir) {
               env.NODE_COMPILE_CACHE = compileCacheDir
               env.VITEST_INTERNAL_COMPILE_CACHE = '1'
@@ -352,17 +352,23 @@ function getMemoryLimit(config: ResolvedConfig, pool: string) {
 
 // the folder of the module cache is removed when the lockfile changes, so entries
 // of updated packages don't pile up
-function getCompileCacheDir(project: TestProject, files: number) {
-  const { config, vitest } = project
-  const modules = vitest.cache._modules
-  const cacheRoot = config.fsModuleCache ? modules.getCacheRoot(config) : null
-  const directory = join(cacheRoot ?? project.tmpDir, COMPILE_CACHE_DIRNAME)
+function resolveCompileCache({ config, vitest, tmpDir }: TestProject) {
+  const cacheRoot = config.fsModuleCache ? vitest.cache._modules.getCacheRoot(config) : null
+  return {
+    directory: join(cacheRoot ?? vitest._tmpDir ?? tmpDir, COMPILE_CACHE_DIRNAME),
+    isPersistent: cacheRoot != null,
+  }
+}
+
+function getCompileCacheDir(project: TestProject, filesPerWorker: Map<string, number>) {
+  const { directory, isPersistent } = resolveCompileCache(project)
   // The first workers only write the cache, so without earlier runs it pays off only
   // with several times more test files than parallel workers.
-  const hasEarlierRuns = cacheRoot != null && !modules.getRunStats().createdCachePath
+  const hasEarlierRuns =
+    isPersistent && !project.vitest.cache._modules.getRunStats().createdCachePath
   if (
     hasEarlierRuns ||
-    files >= COMPILE_CACHE_MIN_FILES_RATIO * config.maxWorkers ||
+    (filesPerWorker.get(directory) ?? 0) >= COMPILE_CACHE_MIN_FILES_RATIO ||
     existsSync(directory)
   ) {
     return directory
@@ -373,14 +379,23 @@ function supportsCompileCache(pool: string) {
   return pool === 'forks' || pool === 'threads'
 }
 
-function countCompileCacheFiles(specs: TestSpecification[]) {
+// projects of the same run usually share the directory
+function countCompileCacheFilesPerWorker(specs: TestSpecification[]) {
   const counts = new Map<TestProject, number>()
-  for (const spec of specs) {
-    if (supportsCompileCache(spec.pool)) {
-      counts.set(spec.project, (counts.get(spec.project) ?? 0) + 1)
+  for (const { pool, project } of specs) {
+    if (supportsCompileCache(pool) && project.config.isolate) {
+      counts.set(project, (counts.get(project) ?? 0) + 1)
     }
   }
-  return counts
+  const filesPerWorker = new Map<string, number>()
+  for (const [project, files] of counts) {
+    const { directory } = resolveCompileCache(project)
+    filesPerWorker.set(
+      directory,
+      (filesPerWorker.get(directory) ?? 0) + files / project.config.maxWorkers,
+    )
+  }
+  return filesPerWorker
 }
 
 function groupSpecs(
