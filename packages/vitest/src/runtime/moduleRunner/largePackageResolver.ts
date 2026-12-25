@@ -140,7 +140,8 @@ function getLargePackageFile(
     !RELATIVE_JS_RE.test(specifier) ||
     typeof parentURL !== 'string' ||
     !parentURL.startsWith('file:') ||
-    !conditions?.includes('import') ||
+    // a Set before Node.js v22.18 and v24.5
+    ![...(conditions ?? [])].includes('import') ||
     Object.keys(importAttributes ?? {}).length
   ) {
     return
