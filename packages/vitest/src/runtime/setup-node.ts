@@ -1,12 +1,9 @@
 import type { Environment } from '../types/environment'
 import type { SerializedConfig } from './config'
-import crypto from 'node:crypto'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
-import timers from 'node:timers'
-import timersPromises from 'node:timers/promises'
-import util from 'node:util'
 import { KNOWN_ASSET_TYPES } from '@vitest/utils/constants'
 import * as VitestIndex from '../public/index'
+import { createRequiredBuiltins } from './required-builtins'
 import { setupCommonEnv } from './setup-common'
 
 // this should only be used in Node
@@ -50,13 +47,7 @@ export async function setupGlobalEnv(
   }
 
   // @ts-expect-error not typed global for patched timers and random functions
-  globalThis.__vitest_required__ = {
-    util,
-    timers,
-    timersPromises,
-    crypto,
-    syncBuiltinESMExports,
-  }
+  globalThis.__vitest_required__ = createRequiredBuiltins(syncBuiltinESMExports)
 
   if (!config.disableConsoleIntercept) {
     await setupConsoleLogSpy()
