@@ -22,6 +22,7 @@ import {
 } from 'vite/module-runner'
 import { Traces } from '../../utils/traces'
 import { isInspectorOpen } from '../inspector'
+import { importExternalFile } from './largePackageResolver'
 import { ModuleDebug } from './moduleDebug'
 
 const isWindows = process.platform === 'win32'
@@ -164,7 +165,10 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
         {
           attributes: { 'code.file.path': file },
         },
-        () => (this.vm ? this.vm.externalModulesExecutor.import(file) : import(file)),
+        () =>
+          this.vm
+            ? this.vm.externalModulesExecutor.import(file)
+            : importExternalFile(filename, () => import(file)),
       )
       .finally(() => {
         this.options.moduleExecutionInfo?.set(filename, finishModuleExecutionInfo())

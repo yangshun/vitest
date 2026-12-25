@@ -1,0 +1,255 @@
+import { symlinkSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { expect, test } from 'vitest'
+import { runInlineTests, runVitest, useFS } from '../../test-utils'
+
+const entries = Object.fromEntries(
+  Array.from({ length: 1000 }, (_, i) => [`./entry-${i}`, { import: './index.js' }]),
+)
+
+function largePackage(name: string, type?: 'module' | 'commonjs') {
+  return JSON.stringify({ name, type, exports: { '.': './index.js', './*': './*', ...entries } })
+}
+
+const esmPackage = {
+  'node_modules/large/package.json': largePackage('large', 'module'),
+  'node_modules/large/index.js': `
+    export * from './a.js'
+    export * from './b.js'
+    export * from './nested/c.js'
+    export const url = import.meta.url
+  `,
+  'node_modules/large/a.js': `
+    export { shared as fromA } from './shared.js'
+    export const urlA = import.meta.url
+  `,
+  'node_modules/large/b.js': `
+    export { shared as fromB } from './shared.js'
+    export const urlB = import.meta.url
+  `,
+  'node_modules/large/nested/package.json': '{ "type": "commonjs" }',
+  'node_modules/large/nested/c.js': `
+    exports.c = __filename
+  `,
+  'node_modules/large/shared.js': `
+    globalThis.sharedCount = (globalThis.sharedCount || 0) + 1
+    export const shared = { url: import.meta.url }
+  `,
+}
+
+test('loads the files of a package with a large package.json once', async () => {
+  const { stderr, testTree } = await runInlineTests(
+    {
+      ...esmPackage,
+      'basic.test.js': `
+      import { expect, test } from 'vitest'
+      import * as large from 'large'
+
+      test('resolves relative imports', async () => {
+        const base = new URL('.', large.url).href
+        expect(large.urlA).toBe(base + 'a.js')
+        expect(large.urlB).toBe(base + 'b.js')
+        expect(large.fromA.url).toBe(base + 'shared.js')
+        expect(large.fromA).toBe(large.fromB)
+        expect(large.c.replaceAll('\\\\', '/')).toMatch(/large\\/nested\\/c\\.js$/)
+        expect((await import('large/shared.js')).shared).toBe(large.fromA)
+        expect(globalThis.sharedCount).toBe(1)
+      })
+    `,
+    },
+    { pool: 'forks' },
+  )
+  expect(stderr).toBe('')
+  expect(testTree()).toMatchInlineSnapshot(`
+    {
+      "basic.test.js": {
+        "resolves relative imports": "passed",
+      },
+    }
+  `)
+})
+
+test.for(['missing.js', 'nested/missing.js'])(
+  'reports the missing file %s of a package with a large package.json',
+  async (file) => {
+    const { stderr, testTree } = await runInlineTests(
+      {
+        'node_modules/large/package.json': largePackage('large', 'module'),
+        'node_modules/large/index.js': `import './a.js'; import './${file}'`,
+        'node_modules/large/a.js': ``,
+        'basic.test.js': `
+          import { expect, test } from 'vitest'
+
+          test('fails', async () => {
+            const error = await import('large').catch((error) => error)
+            expect(error.code).toBe('ERR_MODULE_NOT_FOUND')
+            const root = import.meta.dirname.replaceAll('\\\\', '/')
+            expect(error.message.replaceAll('\\\\', '/').replaceAll(root, '<root>')).toBe(
+              "Cannot find module '<root>/node_modules/large/${file}' imported from <root>/node_modules/large/index.js",
+            )
+          })
+        `,
+      },
+      { pool: 'forks' },
+    )
+    expect(stderr).toBe('')
+    expect(testTree()).toEqual({ 'basic.test.js': { fails: 'passed' } })
+  },
+)
+
+test('a failed require has a location after a package with a large package.json is imported', async () => {
+  const { errorTree } = await runInlineTests(
+    {
+      ...esmPackage,
+      'basic.test.js': `
+import { createRequire } from 'node:module'
+import { test } from 'vitest'
+import 'large'
+
+const require = createRequire(import.meta.url)
+
+test('fails', () => {
+  require('./missing.cjs')
+})
+      `,
+    },
+    { pool: 'forks' },
+  )
+  expect(errorTree({ stackTrace: true })).toMatchInlineSnapshot(`
+    {
+      "basic.test.js": {
+        "fails": [
+          "Cannot find module './missing.cjs'
+    Require stack:
+    - <root>/basic.test.js
+        at basic.test.js:9:3",
+        ],
+      },
+    }
+  `)
+})
+
+test.skipIf(process.platform === 'win32')(
+  'resolves symlinks inside a package with a large package.json',
+  async () => {
+    const root = resolve(import.meta.dirname, `../vitest-test-${crypto.randomUUID()}`)
+    useFS(root, {
+      'node_modules/large/package.json': largePackage('large', 'module'),
+      'node_modules/large/index.js': `
+        export { url as a } from './a.js'
+        export { url as link } from './link.js'
+        export { url as b } from './b.js'
+      `,
+      'node_modules/large/a.js': `export const url = import.meta.url`,
+      'node_modules/large/b.js': `export const url = import.meta.url`,
+      'node_modules/large/real/target.js': `export const url = import.meta.url`,
+      'basic.test.js': `
+        import { expect, test } from 'vitest'
+        import { a, b, link } from 'large'
+
+        test('uses real paths', () => {
+          const base = new URL('.', a).href
+          expect(link).toBe(base + 'real/target.js')
+          expect(b).toBe(base + 'b.js')
+        })
+      `,
+    })
+    symlinkSync('real/target.js', resolve(root, 'node_modules/large/link.js'))
+    const { stderr, errorTree } = await runVitest({ root, pool: 'forks' })
+    expect(stderr).toBe('')
+    expect(errorTree()).toMatchInlineSnapshot(`
+      {
+        "basic.test.js": {
+          "uses real paths": "passed",
+        },
+      }
+    `)
+  },
+)
+
+test.skipIf(!('registerHooks' in process.getBuiltinModule('node:module')))(
+  'module hooks of the user see the imports of a package with a large package.json',
+  async () => {
+    const other = {
+      'node_modules/other/package.json': largePackage('other', 'module'),
+      'node_modules/other/index.js': `import './sibling.js'; export { value } from './value.js'`,
+      'node_modules/other/sibling.js': ``,
+      'node_modules/other/value.js': `export const value = 'original'`,
+    }
+    const hooks = `
+      export function resolve(specifier, context, nextResolve) {
+        const result = nextResolve(specifier, context)
+        const replace = (result) => result.url.endsWith('other/value.js')
+          ? { ...result, url: 'data:text/javascript,export const value = "hooked"' }
+          : result
+        return result instanceof Promise ? result.then(replace) : replace(result)
+      }
+    `
+    const { stderr, testTree } = await runInlineTests(
+      {
+        ...esmPackage,
+        ...other,
+        'hooks.mjs': hooks,
+        'sync.test.js': `
+        import module, { registerHooks } from 'node:module'
+        import { expect, test } from 'vitest'
+        import 'large'
+
+        test('registerHooks', async () => {
+          expect(registerHooks).toBe(module.registerHooks)
+          registerHooks(await import('./hooks.mjs'))
+          expect((await import('other')).value).toBe('hooked')
+        })
+      `,
+        'async.test.js': `
+        import { register } from 'node:module'
+        import { expect, test } from 'vitest'
+        import 'large'
+
+        test('register', async () => {
+          register(new URL('./hooks.mjs', import.meta.url))
+          expect((await import('other')).value).toBe('hooked')
+        })
+      `,
+        'sync-before.test.js': `
+        import { registerHooks } from 'node:module'
+        import { expect, test } from 'vitest'
+
+        test('registerHooks before the first import', async () => {
+          registerHooks(await import('./hooks.mjs'))
+          await import('large')
+          expect((await import('other')).value).toBe('hooked')
+        })
+      `,
+        'async-before.test.js': `
+        import { register } from 'node:module'
+        import { expect, test } from 'vitest'
+
+        test('register before the first import', async () => {
+          register(new URL('./hooks.mjs', import.meta.url))
+          await import('large')
+          expect((await import('other')).value).toBe('hooked')
+        })
+      `,
+      },
+      { pool: 'forks', execArgv: ['--disable-warning=DEP0205'] },
+    )
+    expect(stderr).toBe('')
+    expect(testTree()).toMatchInlineSnapshot(`
+      {
+        "async-before.test.js": {
+          "register before the first import": "passed",
+        },
+        "async.test.js": {
+          "register": "passed",
+        },
+        "sync-before.test.js": {
+          "registerHooks before the first import": "passed",
+        },
+        "sync.test.js": {
+          "registerHooks": "passed",
+        },
+      }
+    `)
+  },
+)
