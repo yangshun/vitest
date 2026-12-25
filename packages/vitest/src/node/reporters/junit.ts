@@ -138,6 +138,8 @@ export interface JUnitOptions {
   stackTrace?: boolean
 }
 
+const WRITE_CHUNK_LENGTH = 64 * 1024
+
 /**
  * Internal task type that carries pre-computed template metadata.
  * The three underscore-prefixed fields are set by {@link flattenTasks} and
@@ -187,28 +189,28 @@ function flattenTasks(
   }
 }
 
+const XML_INVALID_CHARACTERS_RE =
+  // oxlint-disable-next-line no-control-regex
+  /([\0-\x08\v\f\x0E-\x1F\uFFFD\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF])/g
+// everything discouraged by XML 1.0 specifications
+const XML_DISCOURAGED_CHARACTERS_RE = new RegExp(
+  '([\\x7F-\\x84]|[\\x86-\\x9F]|[\\uFDD0-\\uFDEF]|\\uD83F[\\uDFFE\\uDFFF]|(?:\\uD87F[\\uDF' +
+    'FE\\uDFFF])|\\uD8BF[\\uDFFE\\uDFFF]|\\uD8FF[\\uDFFE\\uDFFF]|(?:\\uD93F[\\uDFFE\\uD' +
+    'FFF])|\\uD97F[\\uDFFE\\uDFFF]|\\uD9BF[\\uDFFE\\uDFFF]|\\uD9FF[\\uDFFE\\uDFFF]' +
+    '|\\uDA3F[\\uDFFE\\uDFFF]|\\uDA7F[\\uDFFE\\uDFFF]|\\uDABF[\\uDFFE\\uDFFF]|(?:\\' +
+    'uDAFF[\\uDFFE\\uDFFF])|\\uDB3F[\\uDFFE\\uDFFF]|\\uDB7F[\\uDFFE\\uDFFF]|(?:\\uDBBF' +
+    '[\\uDFFE\\uDFFF])|\\uDBFF[\\uDFFE\\uDFFF](?:[\\0-\\t\\v\\f\\x0E-\\u2027\\u202A-\\uD7FF\\' +
+    'uE000-\\uFFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|' +
+    '(?:[^\\uD800-\\uDBFF]|^)[\\uDC00-\\uDFFF]))',
+  'g',
+)
+
 // https://gist.github.com/john-doherty/b9195065884cdbfd2017a4756e6409cc
 function removeInvalidXMLCharacters(value: any, removeDiscouragedChars: boolean): string {
-  let regex =
-    // oxlint-disable-next-line no-control-regex
-    /([\0-\x08\v\f\x0E-\x1F\uFFFD\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF])/g
-  value = String(value || '').replace(regex, '')
+  value = String(value || '').replace(XML_INVALID_CHARACTERS_RE, '')
 
   if (removeDiscouragedChars) {
-    // remove everything discouraged by XML 1.0 specifications
-    regex = new RegExp(
-      '([\\x7F-\\x84]|[\\x86-\\x9F]|[\\uFDD0-\\uFDEF]|\\uD83F[\\uDFFE\\uDFFF]|(?:\\uD87F[\\uDF' +
-        'FE\\uDFFF])|\\uD8BF[\\uDFFE\\uDFFF]|\\uD8FF[\\uDFFE\\uDFFF]|(?:\\uD93F[\\uDFFE\\uD' +
-        'FFF])|\\uD97F[\\uDFFE\\uDFFF]|\\uD9BF[\\uDFFE\\uDFFF]|\\uD9FF[\\uDFFE\\uDFFF]' +
-        '|\\uDA3F[\\uDFFE\\uDFFF]|\\uDA7F[\\uDFFE\\uDFFF]|\\uDABF[\\uDFFE\\uDFFF]|(?:\\' +
-        'uDAFF[\\uDFFE\\uDFFF])|\\uDB3F[\\uDFFE\\uDFFF]|\\uDB7F[\\uDFFE\\uDFFF]|(?:\\uDBBF' +
-        '[\\uDFFE\\uDFFF])|\\uDBFF[\\uDFFE\\uDFFF](?:[\\0-\\t\\v\\f\\x0E-\\u2027\\u202A-\\uD7FF\\' +
-        'uE000-\\uFFFF]|[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]|[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|' +
-        '(?:[^\\uD800-\\uDBFF]|^)[\\uDC00-\\uDFFF]))',
-      'g',
-    )
-
-    value = value.replace(regex, '')
+    value = value.replace(XML_DISCOURAGED_CHARACTERS_RE, '')
   }
 
   return value
@@ -237,11 +239,14 @@ function getTestProperties(vitest: Vitest, test: Test): [name: string, value: st
   return properties
 }
 
+let secondsFormat: Intl.NumberFormat | undefined
+
 function executionTime(durationMS: number) {
-  return (durationMS / 1000).toLocaleString('en-US', {
+  secondsFormat ??= new Intl.NumberFormat('en-US', {
     useGrouping: false,
     maximumFractionDigits: 10,
   })
+  return secondsFormat.format(durationMS / 1000)
 }
 
 export function getDuration(task: Task): string | undefined {
@@ -256,6 +261,7 @@ export class JUnitReporter implements Reporter {
   private logger!: IndentedLogger<Promise<void>>
   private _timeStart = new Date()
   private fileFd?: fs.FileHandle
+  private pendingOutput = ''
   private options: JUnitOptions
 
   constructor(options: JUnitOptions) {
@@ -286,11 +292,10 @@ export class JUnitReporter implements Reporter {
       this.fileFd = fileFd
 
       this.baseLog = async (text: string) => {
-        if (!this.fileFd) {
-          this.fileFd = await fs.open(this.reportFile!, 'w+')
+        this.pendingOutput += `${text}\n`
+        if (this.pendingOutput.length >= WRITE_CHUNK_LENGTH) {
+          await this.flushOutput()
         }
-
-        await fs.writeFile(this.fileFd, `${text}\n`)
       }
     } else {
       this.baseLog = async (text: string) => this.ctx.logger.log(text)
@@ -298,6 +303,16 @@ export class JUnitReporter implements Reporter {
 
     this._timeStart = new Date()
     this.logger = new IndentedLogger(this.baseLog)
+  }
+
+  private async flushOutput(): Promise<void> {
+    const output = this.pendingOutput
+    if (!this.reportFile || !output) {
+      return
+    }
+    this.pendingOutput = ''
+    this.fileFd ??= await fs.open(this.reportFile, 'w+')
+    await fs.writeFile(this.fileFd, output)
   }
 
   async writeElement(
@@ -703,6 +718,8 @@ export class JUnitReporter implements Reporter {
         }
       },
     )
+
+    await this.flushOutput()
 
     if (this.reportFile) {
       this.ctx.logger.log(`JUNIT report written to ${this.reportFile}`)
