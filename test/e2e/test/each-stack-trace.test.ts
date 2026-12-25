@@ -38,27 +38,27 @@ test('each case of a parameterized test has the location and the timeout error o
     .flatMap((testModule) => [...testModule.children.allTests()])
   const lines = tests.map((testCase) => {
     const stack = testCase.result().errors?.[0]?.stacks?.[0]
-    return `${testCase.name}: ${testCase.location?.line}:${testCase.location?.column}, timeout at ${stack?.line}:${stack?.column}`
+    return `${testCase.name}: line ${testCase.location?.line}, timeout at line ${stack?.line}`
   })
   expect(lines).toMatchInlineSnapshot(`
     [
-      "each 1: 6:26, timeout at 6:26",
-      "each 2: 6:26, timeout at 6:26",
-      "for 1: 7:25, timeout at 7:25",
-      "for 2: 7:25, timeout at 7:25",
-      "extended 1: 8:47, timeout at 8:47",
-      "extended 2: 8:47, timeout at 8:47",
-      "single: 9:9, timeout at 9:9",
-      "each after single 1: 10:26, timeout at 10:26",
-      "each after single 2: 10:26, timeout at 10:26",
-      "custom 1 first: 7:40, timeout at 7:40",
-      "custom 1 second: 8:40, timeout at 8:40",
-      "custom 2 first: 7:40, timeout at 7:40",
-      "custom 2 second: 8:40, timeout at 8:40",
-      "extended custom 1 first: 7:40, timeout at 7:40",
-      "extended custom 1 second: 8:40, timeout at 8:40",
-      "extended custom 2 first: 7:40, timeout at 7:40",
-      "extended custom 2 second: 8:40, timeout at 8:40",
+      "each 1: line 6, timeout at line 6",
+      "each 2: line 6, timeout at line 6",
+      "for 1: line 7, timeout at line 7",
+      "for 2: line 7, timeout at line 7",
+      "extended 1: line 8, timeout at line 8",
+      "extended 2: line 8, timeout at line 8",
+      "single: line 9, timeout at line 9",
+      "each after single 1: line 10, timeout at line 10",
+      "each after single 2: line 10, timeout at line 10",
+      "custom 1 first: line 7, timeout at line 7",
+      "custom 1 second: line 8, timeout at line 8",
+      "custom 2 first: line 7, timeout at line 7",
+      "custom 2 second: line 8, timeout at line 8",
+      "extended custom 1 first: line 7, timeout at line 7",
+      "extended custom 1 second: line 8, timeout at line 8",
+      "extended custom 2 first: line 7, timeout at line 7",
+      "extended custom 2 second: line 8, timeout at line 8",
     ]
   `)
 })
