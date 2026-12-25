@@ -1,6 +1,7 @@
 import type { Reporter, TestUserConfig } from 'vitest/node'
+import { Writable } from 'node:stream'
 import { describe, expect, test } from 'vitest'
-import { DefaultReporter, ForksPoolWorker } from 'vitest/node'
+import { createVitest, DefaultReporter, ForksPoolWorker } from 'vitest/node'
 import { runInlineTests } from '../../../test-utils'
 
 const testFile = `
@@ -188,3 +189,78 @@ describe('hook events', () => {
     expect(events).toEqual(hookEvents)
   })
 })
+
+describe('dots without a terminal', () => {
+  async function getWrites(reporters: any[], content: string) {
+    const writes: string[] = []
+    const stdout = new Writable({
+      write(chunk, _, callback) {
+        writes.push(String(chunk))
+        callback()
+      },
+    })
+    const { ctx } = await runInlineTests({ 'basic.test.js': content }, { reporters: 'none' })
+    const vitest = await createVitest(
+      'test',
+      { root: ctx!.config.root, watch: false, config: false, reporters },
+      {},
+      { stdout, stderr: stdout },
+    )
+    try {
+      await vitest.start()
+    } finally {
+      await vitest.close()
+    }
+    // oxlint-disable-next-line no-control-regex
+    return writes.map((write) => write.replace(/\x1B\[\d+m/g, ''))
+  }
+
+  const tests = `
+    import { expect, test } from 'vitest'
+    for (let i = 0; i < 100; i++) {
+      test('test ' + i, () => {})
+    }
+  `
+
+  test('are written once for each update', async () => {
+    const writes = await getWrites([['dot', { isTTY: false }]], tests)
+    const dots = writes.filter((write) => /^·+$/.test(write))
+    expect(dots.join('')).toBe('·'.repeat(100))
+    expect(dots.length).toBeLessThan(20)
+  })
+
+  test('keep their place if another reporter prints tests', async () => {
+    const writes = await getWrites(
+      [['dot', { isTTY: false }], ['tap-flat', {}], new PrintingReporter()],
+      `
+        import { test } from 'vitest'
+        test('first', () => {})
+        test('second', () => {})
+      `,
+    )
+    expect(writes.join('')).toContain('·first\n·second\n')
+  })
+
+  test('come before the logs of a failed test', async () => {
+    const writes = await getWrites(
+      [['dot', { isTTY: false, silent: 'passed-only' }]],
+      `
+        import { test } from 'vitest'
+        test('passed', () => {})
+        test('failed', () => { console.log('a log'); throw new Error('fail') })
+      `,
+    )
+    expect(writes.join('')).toMatch(/·xstdout \| basic\.test\.js > failed\na log\n/)
+  })
+})
+
+class PrintingReporter implements Reporter {
+  private ctx: any
+  onInit(ctx: any) {
+    this.ctx = ctx
+  }
+
+  onTestCaseResult(testCase: any) {
+    this.ctx.logger.outputStream.write(`${testCase.name}\n`)
+  }
+}
