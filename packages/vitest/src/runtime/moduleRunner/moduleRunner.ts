@@ -20,7 +20,7 @@ export const createNodeImportMeta: CreateImportMeta = (modulePath: string) => {
     throw new Error(`createNodeImportMeta is not supported in this version of Vite.`)
   }
 
-  const defaultMeta = viteModuleRunner.createDefaultImportMeta(modulePath)
+  const defaultMeta = createDefaultImportMeta(modulePath)
   const href = defaultMeta.url
 
   const importMetaResolver = createImportMetaResolver() ?? defaultMeta.resolve
@@ -31,6 +31,25 @@ export const createNodeImportMeta: CreateImportMeta = (modulePath: string) => {
     resolve(id: string, parent?: string) {
       return importMetaResolver(id, parent ?? href)
     },
+  }
+}
+
+const isWindows = process.platform === 'win32'
+// paths that are the same in a file url
+const URL_SAFE_PATH_RE = /^\/[\w\-./@+~]+$/
+const UNRESOLVED_PATH_RE = /\/\.{0,2}(?:\/|$)/
+let importMetaTemplate: viteModuleRunner.ModuleRunnerImportMeta | undefined
+
+function createDefaultImportMeta(modulePath: string): viteModuleRunner.ModuleRunnerImportMeta {
+  if (isWindows || !URL_SAFE_PATH_RE.test(modulePath) || UNRESOLVED_PATH_RE.test(modulePath)) {
+    return viteModuleRunner.createDefaultImportMeta(modulePath)
+  }
+  importMetaTemplate ??= viteModuleRunner.createDefaultImportMeta(modulePath)
+  return {
+    ...importMetaTemplate,
+    filename: modulePath,
+    dirname: modulePath.slice(0, modulePath.lastIndexOf('/')) || '/',
+    url: `file://${modulePath}`,
   }
 }
 
@@ -140,8 +159,34 @@ export class VitestModuleRunner extends viteModuleRunner.ModuleRunner implements
   }
 
   public async fetchModule(url: string, importer?: string): Promise<EvaluatedModuleNode> {
-    const module = await (this as any).cachedModule(url, importer)
-    return module
+    return this.cachedModule(url, importer)
+  }
+
+  /**
+   * Skips the transport for modules that are already fetched.
+   */
+  private async cachedModule(url: string, importer?: string): Promise<EvaluatedModuleNode> {
+    const module = this.evaluatedModules.getModuleByUrl(url)
+    if (module?.meta && this.isReusableModule(url)) {
+      return module
+    }
+    // @ts-expect-error "cachedModule" is private
+    return super.cachedModule(url, importer)
+  }
+
+  private isReusableModule(url: string): boolean {
+    if (
+      this.isClosed() ||
+      VitestMocker.pendingIds.length ||
+      this.mocker.registeringMocks ||
+      url.includes('_vitest_original') ||
+      // the transport normalizes the drive letter before it looks for a mock
+      (isWindows && url[1] === ':')
+    ) {
+      return false
+    }
+    const mockType = this.mocker.getDependencyMockByUrl(url)?.type
+    return mockType !== 'manual' && mockType !== 'redirect'
   }
 
   private _cachedRequest(

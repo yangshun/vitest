@@ -21,9 +21,13 @@ import {
   ssrModuleExportsKey,
 } from 'vite/module-runner'
 import { Traces } from '../../utils/traces'
+import { isInspectorOpen } from '../inspector'
 import { ModuleDebug } from './moduleDebug'
 
 const isWindows = process.platform === 'win32'
+
+// the code passed to `eval` can use `require` too
+const REQUIRE_REFERENCE_RE = /require|eval|\\u/
 
 // Compiled scripts of inlined modules, shared across vm contexts: vm pools
 // evaluate every module again in each fresh context, but the compiled script
@@ -215,6 +219,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
 
   private _createCJSGlobals(
     context: ModuleRunnerContext,
+    code: string,
     module: Readonly<EvaluatedModuleNode>,
     span: Span,
   ) {
@@ -286,7 +291,11 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       },
     }
 
-    const require = this.createRequire(context[ssrImportMetaKey].url)
+    // most modules never use `require`, and creating it is slow
+    const require =
+      REQUIRE_REFERENCE_RE.test(code) || isInspectorOpen()
+        ? this.createRequire(context[ssrImportMetaKey].url)
+        : undefined
 
     return {
       exports: cjsExports,
@@ -375,7 +384,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       (module.meta as VitestFetchResult | undefined)?.moduleType === 'cjs'
 
     if (injectCjsGlobals) {
-      const cjsGlobals = this._createCJSGlobals(context, module, span)
+      const cjsGlobals = this._createCJSGlobals(context, code, module, span)
       argumentsList.push('__filename', '__dirname', 'module', 'exports', 'require')
 
       argumentsValues.push(
