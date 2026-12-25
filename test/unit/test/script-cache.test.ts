@@ -2,7 +2,7 @@ import type { TransformResult } from 'vite'
 import { expect, test } from 'vitest'
 import { ScriptCache, WorkerScripts } from '../../../packages/vitest/src/node/pools/scriptCache'
 
-const scriptSize = { cacheSize: 200, codeSize: 100 }
+const scriptSize = { cacheSize: 200, codeSize: 100, sourceMapSize: 300 }
 
 function createModule(code = 'code'): TransformResult {
   return { code, map: null }
@@ -71,8 +71,8 @@ test('limits the size of all scripts and of one pack', () => {
   const next = createWorker(cache, modules)
   expect(worker.startWriting()?.tmpFiles).toEqual(['first', 'second'])
   worker.finishWriting([
-    { offset: 0, cacheSize: 100_000_000, codeSize: 4_000_000 },
-    { offset: 104_000_000, cacheSize: 100_000_000, codeSize: 4_000_000 },
+    { offset: 0, cacheSize: 60_000_000, codeSize: 4_000_000, sourceMapSize: 10_000_000 },
+    { offset: 74_000_000, cacheSize: 50_000_000, codeSize: 4_000_000, sourceMapSize: 10_000_000 },
   ])
   expect(next.worker.startWriting()).toBe(undefined)
 })

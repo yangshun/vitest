@@ -1,8 +1,9 @@
-// a pack contains the V8 code cache and then the code of every module
+// a pack contains the V8 code cache, the code and the source map of every module
 export interface WrittenScript {
   offset: number
   cacheSize: number
   codeSize: number
+  sourceMapSize: number
 }
 
 export interface StoredScript extends WrittenScript {

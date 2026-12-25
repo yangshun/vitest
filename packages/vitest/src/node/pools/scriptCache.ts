@@ -51,8 +51,8 @@ export class ScriptCache {
     return String(this.packs++)
   }
 
-  addScript({ cacheSize, codeSize }: WrittenScript): void {
-    this.size += cacheSize + codeSize
+  addScript({ cacheSize, codeSize, sourceMapSize }: WrittenScript): void {
+    this.size += cacheSize + codeSize + sourceMapSize
   }
 
   onWriteFailed(): void {

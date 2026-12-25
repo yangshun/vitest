@@ -91,8 +91,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
       content = splitSourceMap(readFileSync(result.tmp, 'utf-8'))
       moduleFiles?.set(result.tmp, content)
     }
-    const sharedScript =
-      result.script === null ? new SharedScript(result.tmp, content.code) : undefined
+    const sharedScript = result.script === null ? new SharedScript(result.tmp, content) : undefined
     return { ...content, ...result, sharedScript }
   }
 

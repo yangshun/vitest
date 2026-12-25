@@ -181,11 +181,15 @@ test('workers do not reuse the script of an edited module in watch mode', async 
 
 test('errors from a reused script point to the original source', async () => {
   const failingTest = ts`
+import { rmSync } from 'node:fs'
 import { test } from 'vitest'
 import { fail } from './fail'
 
 test('value', ({ task }) => {
   Object.assign(task.meta, { cachedModules: globalThis.cachedModules })
+  if (task.file.name === '6.test.ts') {
+    rmSync(new URL('./module-cache', import.meta.url), { recursive: true })
+  }
   fail({ message: 'failed' })
 })
 `
@@ -208,7 +212,7 @@ export function fail(options: Options): never {
       '4.test.ts': failingTest,
       '5.test.ts': failingTest,
     },
-    { ...config, pool: 'forks', fsModuleCache: false },
+    { ...config, pool: 'forks', fsModuleCache: true, fsModuleCachePath: 'module-cache' },
   )
 
   expect(getMeta(result, '6.test.ts')).toEqual({ cachedModules: ['fail.ts'] })
@@ -219,14 +223,14 @@ export function fail(options: Options): never {
         "value": [
           "failed
         at fail (fail.ts:7:9)
-        at 1.test.ts:7:3",
+        at 1.test.ts:11:3",
         ],
       },
       {
         "value": [
           "failed
         at fail (fail.ts:7:9)
-        at 6.test.ts:7:3",
+        at 6.test.ts:11:3",
         ],
       },
     ]
