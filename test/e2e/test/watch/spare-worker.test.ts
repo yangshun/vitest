@@ -3,7 +3,7 @@ import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { resolve } from 'node:path'
 import { createDefer } from '@vitest/utils/helpers'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { runInlineTests, runVitest, useFS } from '#test-utils'
+import { runInlineTests, runVitest, useFS, useTmpFS } from '#test-utils'
 
 function countThreads() {
   const count = { value: 0 }
@@ -192,4 +192,26 @@ test('a rerun does not see the packages of another environment', async () => {
   expect(await run('node.test.js')).toEqual(['node without jsdom'])
   expect(await run('node.test.js')).toEqual(['node without jsdom'])
   expect(await run('dom.test.js')).toEqual(['jsdom with jsdom'])
+})
+
+test('the first rerun in a new project uses the waiting worker', async () => {
+  const threads = countThreads()
+  const { root } = useTmpFS({})
+  const result = await runInlineTests(
+    { 'basic.test.js': basicTest },
+    {
+      pool: 'threads',
+      maxWorkers: 1,
+      watch: true,
+      fsModuleCache: true,
+      fsModuleCachePath: resolve(root, 'new-cache'),
+    },
+  )
+  expect(result.stderr).toBe('')
+  expect(threads.value).toBe(2)
+
+  await rerun(result)
+  expect(threads.value).toBe(3)
+  await rerun(result)
+  expect(threads.value).toBe(4)
 })

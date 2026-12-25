@@ -39,6 +39,11 @@ interface PoolProcessOptions {
   env: Record<string, string>
 }
 
+interface CompileCache {
+  directory: string
+  isPersistent: boolean
+}
+
 export function getFilePoolName(project: TestProject): ResolvedConfig['pool'] {
   if (project.config.browser.enabled) {
     return 'browser'
@@ -61,6 +66,56 @@ export function createPool(ctx: Vitest): ProcessPool {
   const options = resolveOptions(ctx)
 
   let browserPool: BrowserPool | undefined
+
+  function resolveWorkerEnv(
+    project: TestProject,
+    isCacheUseful: (compileCache: CompileCache) => boolean,
+  ): Partial<NodeJS.ProcessEnv> {
+    const env: Partial<NodeJS.ProcessEnv> = {
+      ...process.env,
+      ...options.env,
+      ...ctx.config.env,
+      ...project.config.env,
+    }
+
+    // V8 serializes compile-cached scripts without the source positions
+    // that precise coverage relies on, so the compile cache must stay off
+    // for the v8 provider (and custom providers, whose mechanism we can't
+    // assume) in workers and any process they spawn. istanbul instruments
+    // the source at transform time, so the cache is harmless there and the
+    // boot speedup is kept.
+    if (ctx.config.coverage.enabled && ctx.config.coverage.provider !== 'istanbul') {
+      delete env.NODE_COMPILE_CACHE
+      env.NODE_DISABLE_COMPILE_CACHE = '1'
+    }
+
+    // Node reads the variable when the worker starts, so the cache also covers
+    // Vitest itself, and the worker removes it. On macOS and Windows, the file operations
+    // for one cache file per module cost more than the cache saves.
+    if (
+      process.platform === 'linux' &&
+      supportsCompileCache(getFilePoolName(project)) &&
+      project.config.isolate &&
+      !env.NODE_COMPILE_CACHE &&
+      !env.NODE_DISABLE_COMPILE_CACHE &&
+      // the coverage of cached code is not precise
+      !env.NODE_V8_COVERAGE
+    ) {
+      const compileCache = resolveCompileCache(project)
+      if (isCacheUseful(compileCache)) {
+        env.NODE_COMPILE_CACHE = compileCache.directory
+        env.VITEST_INTERNAL_COMPILE_CACHE = '1'
+      }
+    }
+
+    // env are case-insensitive on Windows, but spawned processes don't support it
+    if (isWindows) {
+      for (const name in env) {
+        env[name.toUpperCase()] = env[name]
+      }
+    }
+    return env
+  }
 
   async function executeTests(
     method: 'run' | 'collect',
@@ -111,49 +166,9 @@ export function createPool(ctx: Vitest): ProcessPool {
 
         let env = projectEnvs.get(project)
         if (!env) {
-          env = {
-            ...process.env,
-            ...options.env,
-            ...ctx.config.env,
-            ...project.config.env,
-          }
-
-          // V8 serializes compile-cached scripts without the source positions
-          // that precise coverage relies on, so the compile cache must stay off
-          // for the v8 provider (and custom providers, whose mechanism we can't
-          // assume) in workers and any process they spawn. istanbul instruments
-          // the source at transform time, so the cache is harmless there and the
-          // boot speedup is kept.
-          if (ctx.config.coverage.enabled && ctx.config.coverage.provider !== 'istanbul') {
-            delete env.NODE_COMPILE_CACHE
-            env.NODE_DISABLE_COMPILE_CACHE = '1'
-          }
-
-          // Node reads the variable when the worker starts, so the cache also covers
-          // Vitest itself, and the worker removes it. On macOS and Windows, the file operations
-          // for one cache file per module cost more than the cache saves.
-          if (
-            process.platform === 'linux' &&
-            supportsCompileCache(getFilePoolName(project)) &&
-            project.config.isolate &&
-            !env.NODE_COMPILE_CACHE &&
-            !env.NODE_DISABLE_COMPILE_CACHE &&
-            // the coverage of cached code is not precise
-            !env.NODE_V8_COVERAGE
-          ) {
-            const compileCacheDir = getCompileCacheDir(project, compileCacheFiles)
-            if (compileCacheDir) {
-              env.NODE_COMPILE_CACHE = compileCacheDir
-              env.VITEST_INTERNAL_COMPILE_CACHE = '1'
-            }
-          }
-
-          // env are case-insensitive on Windows, but spawned processes don't support it
-          if (isWindows) {
-            for (const name in env) {
-              env[name.toUpperCase()] = env[name]
-            }
-          }
+          env = resolveWorkerEnv(project, (compileCache) =>
+            isCompileCacheUseful(project, compileCache, compileCacheFiles),
+          )
           projectEnvs.set(project, env)
         }
 
@@ -236,7 +251,12 @@ export function createPool(ctx: Vitest): ProcessPool {
       !ctx._traces.isEnabled()
     ) {
       const { project, context } = lastTask
-      pool.prepareRerun(lastTask, method, {
+      // this run is an earlier run for the next one
+      const env = resolveWorkerEnv(
+        project,
+        ({ directory, isPersistent }) => isPersistent || existsSync(directory),
+      )
+      pool.prepareRerun({ ...lastTask, env }, method, {
         // with several environments, the next file can need any of them
         preloadEnvironment: taskGroups.every(({ tasks }) =>
           tasks.every(
@@ -362,7 +382,7 @@ function getMemoryLimit(config: ResolvedConfig, pool: string) {
 
 // the folder of the module cache is removed when the lockfile changes, so entries
 // of updated packages don't pile up
-function resolveCompileCache({ config, vitest, tmpDir }: TestProject) {
+function resolveCompileCache({ config, vitest, tmpDir }: TestProject): CompileCache {
   const cacheRoot = config.fsModuleCache ? vitest.cache._modules.getCacheRoot(config) : null
   return {
     directory: join(cacheRoot ?? vitest._tmpDir ?? tmpDir, COMPILE_CACHE_DIRNAME),
@@ -370,19 +390,20 @@ function resolveCompileCache({ config, vitest, tmpDir }: TestProject) {
   }
 }
 
-function getCompileCacheDir(project: TestProject, filesPerWorker: Map<string, number>) {
-  const { directory, isPersistent } = resolveCompileCache(project)
+function isCompileCacheUseful(
+  project: TestProject,
+  { directory, isPersistent }: CompileCache,
+  filesPerWorker: Map<string, number>,
+) {
   // The first workers only write the cache, so without earlier runs it pays off only
   // with several times more test files than parallel workers.
   const hasEarlierRuns =
     isPersistent && !project.vitest.cache._modules.getRunStats().createdCachePath
-  if (
+  return (
     hasEarlierRuns ||
     (filesPerWorker.get(directory) ?? 0) >= COMPILE_CACHE_MIN_FILES_RATIO ||
     existsSync(directory)
-  ) {
-    return directory
-  }
+  )
 }
 
 function supportsCompileCache(pool: string) {
