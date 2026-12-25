@@ -13,6 +13,9 @@ import { VmThreadsPoolWorker } from './workers/vmThreadsWorker'
 
 const WORKER_START_TIMEOUT = 90_000
 
+// options that run user code or open a port as soon as the worker spawns
+const PRELOAD_OPTIONS_RE = /(?:^|\s)(?:-r|--(?:require|import|(?:experimental-)?loader|inspect))/
+
 interface Options {
   distPath: string
   teardownTimeout: number
@@ -29,6 +32,12 @@ interface ActiveTask extends QueuedTask {
   cancelTask: (options?: { force: boolean }) => Promise<void>
 }
 
+interface SpareRunner {
+  task: PoolTask
+  runner: PoolRunner
+  discard: () => void
+}
+
 export class Pool {
   private maxWorkers: number = 0
   private workerIds = new Map<number, boolean>()
@@ -36,6 +45,8 @@ export class Pool {
   private queue: QueuedTask[] = []
   private activeTasks: ActiveTask[] = []
   private sharedRunners: PoolRunner[] = []
+  // spawned while all workers are busy, always belongs to the next task in the queue
+  private spare: SpareRunner | undefined
   private exitPromises: Promise<void>[] = []
   private _isCancelling: boolean = false
 
@@ -79,7 +90,7 @@ export class Pool {
 
     try {
       let isMemoryLimitReached = false
-      const runner = this.getPoolRunner(task, method)
+      const runner = this.takeSpareRunner(task) ?? this.getPoolRunner(task, method)
 
       // `setMaxWorkers` can replace the map for the next group before this id is freed
       const workerIds = this.workerIds
@@ -154,6 +165,7 @@ export class Pool {
 
         // Start running the test in the worker
         runner.request(method, task.context)
+        this.spawnSpareRunner()
       }
 
       await resolver.promise
@@ -229,6 +241,8 @@ export class Pool {
     await Promise.all(this.activeTasks.map((task) => task.cancelTask({ force })))
     this.activeTasks = []
 
+    this.spare?.discard()
+
     await Promise.all(this.sharedRunners.map((runner) => runner.stop()))
     this.sharedRunners = []
 
@@ -244,6 +258,40 @@ export class Pool {
   async close(): Promise<void> {
     await this.cancel()
     stopWatchdog()
+  }
+
+  /**
+   * Spawns the worker of the next isolated test file while the current ones are running.
+   * It only loads Vitest and waits, nothing from the user runs until the task starts.
+   */
+  private spawnSpareRunner(): void {
+    const next = this.queue[0]
+    if (!next || this.spare || !canSpawnEarly(next.task)) {
+      return
+    }
+
+    const { task, method } = next
+    const runner = this.getPoolRunner(task, method)
+    // if the spare worker fails, the task spawns a new one and reports its errors
+    const discard = () => {
+      if (this.spare?.runner === runner) {
+        this.spare = undefined
+        this.exitPromises.push(runner.stop({ force: true }).catch(() => {}))
+      }
+    }
+    this.spare = { task, runner, discard }
+    runner.on('error', discard)
+    runner.spawn().catch(discard)
+  }
+
+  private takeSpareRunner(task: PoolTask): PoolRunner | undefined {
+    if (this.spare?.task !== task) {
+      return undefined
+    }
+    const { runner, discard } = this.spare
+    this.spare = undefined
+    runner.off('error', discard)
+    return runner
   }
 
   private getPoolRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner {
@@ -333,6 +381,15 @@ function withResolvers() {
   }
 
   return resolver
+}
+
+function canSpawnEarly({ worker, isolate, project, env }: PoolTask): boolean {
+  if (!isolate || (worker !== 'forks' && worker !== 'threads')) {
+    return false
+  }
+  return ![...project.config.execArgv, env.NODE_OPTIONS ?? ''].some((options) =>
+    PRELOAD_OPTIONS_RE.test(options),
+  )
 }
 
 function formatFiles(task: PoolTask) {

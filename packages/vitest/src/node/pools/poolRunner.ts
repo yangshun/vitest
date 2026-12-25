@@ -63,6 +63,7 @@ export class PoolRunner {
 
   private _lastTestFiles: string[]
   private _prewarming: Promise<void> | undefined
+  private _spawning: Promise<void> | undefined
   private _state: RunnerState = RunnerState.IDLE
   private _operationLock: DeferPromise<void> | null = null
   private _terminatePromise: DeferPromise<void> = createDefer()
@@ -206,6 +207,28 @@ export class PoolRunner {
     return activeContext ? this._traces.getContextCarrier(activeContext) : undefined
   }
 
+  /**
+   * Starts the process or the thread, `start` prepares it for the test file.
+   */
+  spawn(): Promise<void> {
+    this._spawning ??= this.spawnWorker()
+    return this._spawning
+  }
+
+  private async spawnWorker(): Promise<void> {
+    await this._traces.$(
+      `vitest.${this.worker.name}.start`,
+      { context: this._otel?.workerContext },
+      () => this.worker.start(),
+    )
+
+    // Attach event listeners AFTER starting worker to avoid issues
+    // if worker.start() fails
+    this.worker.on('error', this.emitWorkerError)
+    this.worker.on('exit', this.emitUnexpectedExit)
+    this.worker.on('message', this.emitWorkerMessage)
+  }
+
   async start(options: { workerId: number; memoryLimit?: number | null }): Promise<void> {
     // Wait for any ongoing operation to complete
     if (this._operationLock) {
@@ -228,17 +251,7 @@ export class PoolRunner {
     try {
       this._state = RunnerState.STARTING
 
-      await this._traces.$(
-        `vitest.${this.worker.name}.start`,
-        { context: this._otel?.workerContext },
-        () => this.worker.start(),
-      )
-
-      // Attach event listeners AFTER starting worker to avoid issues
-      // if worker.start() fails
-      this.worker.on('error', this.emitWorkerError)
-      this.worker.on('exit', this.emitUnexpectedExit)
-      this.worker.on('message', this.emitWorkerMessage)
+      await this.spawn()
 
       startSpan = this.startTracesSpan('vitest.worker.start')
       const startPromise = this.withTimeout(this.waitForStart(), START_TIMEOUT)
@@ -276,8 +289,8 @@ export class PoolRunner {
 
       this._state = RunnerState.STARTED
 
-      // record how long it took to spawn this worker, load its bundle and set up the
-      // environment, so the reporter can surface the cost of `isolate: true`
+      // record how long the test file waited for this worker to spawn, load its bundle
+      // and set up the environment, so the reporter can surface the cost of `isolate: true`
       const { state } = this.project.vitest
       state.startupTime += performance.now() - startedAt
       state.workersSpawned += 1
@@ -304,7 +317,7 @@ export class PoolRunner {
 
     this._otel?.span.setAttribute('vitest.worker.files', this._otel.files)
 
-    if (this._state === RunnerState.IDLE) {
+    if (this._state === RunnerState.IDLE && !this._spawning) {
       this._otel?.span.end()
       this._state = RunnerState.STOPPED
       return
@@ -315,6 +328,8 @@ export class PoolRunner {
 
     try {
       this._state = RunnerState.STOPPING
+      // a failed spawn is reported by `start`, the worker still has to be stopped
+      await this._spawning?.catch(() => {})
 
       // Remove exit and error listeners early to avoid "unexpected exit" and
       // channel teardown errors during shutdown
