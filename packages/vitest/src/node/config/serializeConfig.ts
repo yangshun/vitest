@@ -7,7 +7,7 @@ import { getCoverageFilesDirectory } from '../../utils/coverage'
 import { isAgent, isForceColor } from '../../utils/env'
 
 export function serializeConfig(project: TestProject): SerializedConfig {
-  const { config, globalConfig, viteConfig } = project
+  const { config, globalConfig, viteConfig, vitest } = project
   const optimizer = config.deps?.optimizer || {}
 
   return {
@@ -92,6 +92,9 @@ export function serializeConfig(project: TestProject): SerializedConfig {
         ...globalConfig.snapshotOptions.snapshotFormat,
       },
       expand: config.snapshotOptions.expand ?? globalConfig.snapshotOptions.expand,
+      defaultExtension: vitest.snapshot.options.resolveSnapshotPath
+        ? undefined
+        : vitest.snapshot.extension,
     },
     sequence: {
       shuffle: config.sequence.shuffle,

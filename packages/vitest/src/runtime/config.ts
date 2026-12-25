@@ -91,6 +91,11 @@ export interface SerializedConfig {
     expand: boolean | undefined
     snapshotFormat: PrettyFormatOptions | undefined
     /**
+     * not set if only the main process can resolve the path of a snapshot file
+     * @internal
+     */
+    defaultExtension?: string
+    /**
      * only exists for tests, not available in the main process
      */
     snapshotEnvironment: SnapshotEnvironment
