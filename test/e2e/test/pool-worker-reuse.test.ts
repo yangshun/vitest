@@ -90,6 +90,43 @@ test('a file that needs another worker is not delayed until the end of the run',
   `)
 })
 
+test('a worker keeps its environment while another worker has the environment of the next file', async () => {
+  const reporter = createWorkersReporter()
+  // the first `b` file runs until the last `a` file finishes
+  const setup = `
+    import { existsSync, writeFileSync } from 'node:fs'
+    import { afterAll, beforeAll, expect, vi } from 'vitest'
+
+    const done = new URL('./done', import.meta.url)
+    beforeAll(async () => {
+      if (import.meta.url.endsWith('/1-b.test.js')) {
+        await vi.waitFor(() => expect(existsSync(done)).toBe(true), { timeout: 20_000 })
+      }
+    }, 30_000)
+    afterAll(() => {
+      if (import.meta.url.endsWith('/7-a.test.js')) {
+        writeFileSync(done, '')
+      }
+    })
+  `
+  const files = Object.entries(createFiles(['a', 'b', 'b', 'a', 'a', 'a', 'a', 'a']))
+  const { stderr, results } = await runInlineTests(
+    Object.fromEntries(files.map(([file, content]) => [file, content + setup])),
+    { isolate: false, maxWorkers: 2, reporters: [reporter] },
+  )
+
+  expect(stderr).toBe('')
+  expect(results.every((module) => module.ok())).toBe(true)
+  expect(Object.values(reporter.workers)).toContainEqual([
+    '0-a.test.js',
+    '3-a.test.js',
+    '4-a.test.js',
+    '5-a.test.js',
+    '6-a.test.js',
+    '7-a.test.js',
+  ])
+})
+
 test.each([
   {
     name: 'a custom sequencer',

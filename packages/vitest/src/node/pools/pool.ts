@@ -33,6 +33,7 @@ interface QueuedTask {
 }
 
 interface ActiveTask extends Omit<QueuedTask, 'overtaken'> {
+  runner: PoolRunner
   cancelTask: (options?: { force: boolean }) => Promise<void>
 }
 
@@ -103,7 +104,7 @@ export class Pool {
       const poolId = runner.poolId ?? this.getConcurrencyId()
       runner.poolId = poolId
 
-      const activeTask = { task, resolver, method, cancelTask }
+      const activeTask = { task, resolver, method, runner, cancelTask }
       this.activeTasks.push(activeTask)
 
       // active tasks receive cancel signal and shut down gracefully
@@ -364,8 +365,12 @@ export class Pool {
 
     if (index > 0) {
       const next = this.queue[0]
-      // the limit keeps slow files that need another worker from running last
-      if (this.options.keepOrder || next.overtaken >= this.maxWorkers) {
+      // the limit keeps slow files that need another worker from running last,
+      // but an active worker with the same environment comes back for the file
+      if (
+        this.options.keepOrder ||
+        (next.overtaken >= this.maxWorkers && !this.hasActiveWorker(next.task))
+      ) {
         return false
       }
       next.overtaken++
@@ -373,6 +378,13 @@ export class Pool {
     }
 
     return index !== -1
+  }
+
+  private hasActiveWorker(task: PoolTask): boolean {
+    return (
+      !task.isolate &&
+      this.activeTasks.some((active) => !active.task.isolate && isEqualRunner(active.runner, task))
+    )
   }
 
   private getPoolRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner {
