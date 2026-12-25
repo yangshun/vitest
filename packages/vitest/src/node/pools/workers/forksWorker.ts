@@ -88,7 +88,7 @@ export class ForksPoolWorker implements PoolWorker {
   async stop(): Promise<void> {
     const fork = this.fork
     const waitForExit = new Promise<void>((resolve) => {
-      if (fork.exitCode != null) {
+      if (fork.exitCode != null || fork.signalCode != null) {
         resolve()
       } else {
         fork.once('exit', resolve)

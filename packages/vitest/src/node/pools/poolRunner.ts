@@ -54,6 +54,11 @@ export const builtinViteEnvironments: Record<string, string> = {
   'happy-dom': 'client',
 }
 
+// the last messages of a worker can arrive one turn of the event loop after its exit
+function afterLastMessages(callback: () => void): void {
+  setImmediate(() => setImmediate(callback))
+}
+
 /** @experimental */
 export class PoolRunner {
   /** Exposed to test runner as `VITEST_POOL_ID`. Value is between 1-`maxWorkers`. */
@@ -383,6 +388,8 @@ export class PoolRunner {
           }
 
           this.on('message', onStop)
+          // a worker that is killed while it stops never answers
+          this.worker.on('exit', () => afterLastMessages(resolve))
           this.postMessage({
             type: 'stop',
             __vitest_worker_request__: true,
