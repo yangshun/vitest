@@ -21,6 +21,7 @@ import { Pool } from './pools/pool'
 
 const suppressWarningsPath = resolve(rootDir, './suppress-warnings.cjs')
 
+const COMPILE_CACHE_DIRNAME = 'compile-cache'
 const COMPILE_CACHE_MIN_FILES_RATIO = 4
 
 type RunWithFiles = (files: TestSpecification[], invalidates?: string[]) => Promise<void>
@@ -126,11 +127,8 @@ export function createPool(ctx: Vitest): ProcessPool {
           }
 
           // Node reads the variable when the worker starts, so the cache also covers
-          // Vitest itself, and the worker removes it. The first workers only write
-          // the cache, so it pays off only with several times more test files than
-          // parallel workers. On macOS and Windows, the file operations for one cache file
-          // per module cost more than the cache saves.
-          const compileCacheDir = join(project.tmpDir, 'compile-cache')
+          // Vitest itself, and the worker removes it. On macOS and Windows, the file operations
+          // for one cache file per module cost more than the cache saves.
           if (
             process.platform === 'linux' &&
             supportsCompileCache(getFilePoolName(project)) &&
@@ -138,13 +136,13 @@ export function createPool(ctx: Vitest): ProcessPool {
             !env.NODE_COMPILE_CACHE &&
             !env.NODE_DISABLE_COMPILE_CACHE &&
             // the coverage of cached code is not precise
-            !env.NODE_V8_COVERAGE &&
-            ((compileCacheFiles.get(project) ?? 0) >=
-              COMPILE_CACHE_MIN_FILES_RATIO * project.config.maxWorkers ||
-              existsSync(compileCacheDir))
+            !env.NODE_V8_COVERAGE
           ) {
-            env.NODE_COMPILE_CACHE = compileCacheDir
-            env.VITEST_INTERNAL_COMPILE_CACHE = '1'
+            const compileCacheDir = getCompileCacheDir(project, compileCacheFiles.get(project) ?? 0)
+            if (compileCacheDir) {
+              env.NODE_COMPILE_CACHE = compileCacheDir
+              env.VITEST_INTERNAL_COMPILE_CACHE = '1'
+            }
           }
 
           // env are case-insensitive on Windows, but spawned processes don't support it
@@ -347,6 +345,25 @@ function getMemoryLimit(config: ResolvedConfig, pool: string) {
 
   // just ignore "memoryLimit" value because we cannot detect memory limit
   return null
+}
+
+// the folder of the module cache is removed when the lockfile changes, so entries
+// of updated packages don't pile up
+function getCompileCacheDir(project: TestProject, files: number) {
+  const { config, vitest } = project
+  const modules = vitest.cache._modules
+  const cacheRoot = config.fsModuleCache ? modules.getCacheRoot(config) : null
+  const directory = join(cacheRoot ?? project.tmpDir, COMPILE_CACHE_DIRNAME)
+  // The first workers only write the cache, so without earlier runs it pays off only
+  // with several times more test files than parallel workers.
+  const hasEarlierRuns = cacheRoot != null && !modules.getRunStats().createdCachePath
+  if (
+    hasEarlierRuns ||
+    files >= COMPILE_CACHE_MIN_FILES_RATIO * config.maxWorkers ||
+    existsSync(directory)
+  ) {
+    return directory
+  }
 }
 
 function supportsCompileCache(pool: string) {

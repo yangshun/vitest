@@ -6,7 +6,9 @@ import { readModuleCacheFolders, runInlineTests, runVitest, useTmpFS } from '#te
 function cacheTimestamps(cachePath: string) {
   const folders = readModuleCacheFolders(cachePath)
   expect(folders).toHaveLength(1)
-  return readdirSync(folders[0]).map((file) => [file, statSync(join(folders[0], file)).mtimeMs])
+  return readdirSync(folders[0])
+    .filter((file) => file !== 'compile-cache')
+    .map((file) => [file, statSync(join(folders[0], file)).mtimeMs])
 }
 
 // The import check must not report a false miss, or the cache is rewritten on
