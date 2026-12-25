@@ -12,6 +12,7 @@ import { globSync } from 'tinyglobby'
 import c from 'tinyrainbow'
 import oxc from 'unplugin-oxc/rollup'
 import { createDtsUtils } from '../../scripts/build-utils.js'
+import { eagerFunctions } from './build/eagerFunctions.js'
 
 const require = createRequire(import.meta.url)
 const pkg = require('./package.json')
@@ -141,7 +142,12 @@ export default ({ watch }) =>
           return '{}'
         }
       },
-      plugins: [...dtsUtils.isolatedDecl(), ...plugins, !watch && licensePlugin()],
+      plugins: [
+        ...dtsUtils.isolatedDecl(),
+        ...plugins,
+        !watch && licensePlugin(),
+        !watch && eagerFunctions(),
+      ],
       onwarn,
     },
     {

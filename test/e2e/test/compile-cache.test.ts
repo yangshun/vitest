@@ -1,5 +1,13 @@
 import type { TestModule } from 'vitest/node'
-import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
@@ -385,6 +393,46 @@ describe.runIf(process.platform === 'linux')('compile cache next to the module c
       expect(modified()).toEqual(entries)
     },
   )
+
+  test('it has the functions that every worker calls', async () => {
+    const logs = mkdtempSync(join(tmpdir(), 'vitest-v8-log-'))
+    onTestFinished(() => rmSync(logs, { recursive: true }))
+    const config = {
+      ...persistentCache,
+      pool: 'forks',
+      execArgv: ['--log-function-events', '--no-logfile-per-isolate', `--logfile=${logs}/%p.log`],
+    } as const
+    const { root } = await runInlineTests(probeFiles(4), config)
+    readdirSync(logs).forEach((log) => rmSync(join(logs, log)))
+
+    const { stderr } = await runVitest({ ...config, root }, ['probe-0.test.js'])
+    expect(stderr).toBe('')
+    const [log] = readdirSync(logs)
+    const events = readFileSync(join(logs, log), 'utf-8')
+      .split('\n')
+      .map((line) => line.split(','))
+    const functions = ['startTests', 'collectTests', 'runSuite', 'runTest'].map((name) => {
+      const find = (event: string, position?: string) =>
+        events.find(
+          (line) =>
+            line[1] === event &&
+            line.at(-1) === name &&
+            (!position || line.slice(2, 5).join() === position),
+        )
+      // callbacks inside of the function can have the same name
+      const position = find('first-execution')?.slice(2, 5).join()
+      const isCompiled = position && find('interpreter', position)
+      return `${name}: ${position ? 'called' : 'not called'}, ${isCompiled ? 'compiled' : 'cached'}`
+    })
+    expect(functions).toMatchInlineSnapshot(`
+      [
+        "startTests: called, cached",
+        "collectTests: called, cached",
+        "runSuite: called, cached",
+        "runTest: called, cached",
+      ]
+    `)
+  })
 
   test('a few test files use it from the second run', async () => {
     const config = { ...persistentCache, pool: 'forks' } as const

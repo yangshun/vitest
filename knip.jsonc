@@ -85,6 +85,7 @@
       // and package.json exports only point to dist.
       "entry": [
         "*.{cjs,d.cts,d.ts,mjs}",
+        "build/profile/*.js",
         "src/paths.ts",
         "src/public/*.ts",
         "src/node/cli.ts",
