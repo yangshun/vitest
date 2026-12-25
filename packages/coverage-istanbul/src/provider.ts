@@ -408,7 +408,8 @@ function extractFileCoverage(
   return {
     // Preserve the length to not affect the source map
     code: code.replace(coverageData, () => hits.padEnd(coverageData.length)),
-    fileCoverage: { ...fileCoverage, hash },
+    // a substring would keep all the code in memory
+    fileCoverage: { ...fileCoverage, hash: Buffer.from(hash).toString() },
   }
 }
 

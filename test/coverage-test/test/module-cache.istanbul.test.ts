@@ -1,10 +1,10 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished } from 'vitest'
 import { readCoverageJson, runVitest, test } from '../utils'
 
-test('hits of multiple test files are the same when modules are loaded from fsModuleCache', async () => {
+function useModuleCache() {
   const fsModuleCachePath = mkdtempSync(join(tmpdir(), 'vitest-coverage-'))
   onTestFinished(() => rmSync(fsModuleCachePath, { recursive: true, force: true }))
 
@@ -18,6 +18,12 @@ test('hits of multiple test files are the same when modules are loaded from fsMo
 
     return readCoverageJson()
   }
+
+  return { fsModuleCachePath, getCoverage }
+}
+
+test('hits of multiple test files are the same when modules are loaded from fsModuleCache', async () => {
+  const { getCoverage } = useModuleCache()
 
   const transformed = await getCoverage()
   const cached = await getCoverage()
@@ -33,4 +39,17 @@ test('hits of multiple test files are the same when modules are loaded from fsMo
   expect(Object.values(f)).toEqual([1, 0, 2, 0])
   expect(Object.values(s)).toEqual([1, 0, 2, 0])
   expect(cached).toEqual(transformed)
+})
+
+test('a cached module is transformed again when its coverage data is missing', async () => {
+  const { fsModuleCachePath, getCoverage } = useModuleCache()
+
+  const transformed = await getCoverage()
+
+  const files = readdirSync(fsModuleCachePath, { recursive: true, encoding: 'utf-8' })
+  const coverageFiles = files.filter((file) => file.endsWith('.coverage.json'))
+  expect(coverageFiles).not.toHaveLength(0)
+  coverageFiles.forEach((file) => rmSync(join(fsModuleCachePath, file)))
+
+  expect(await getCoverage()).toEqual(transformed)
 })

@@ -161,6 +161,14 @@ export class FileSystemModuleCache {
     }
     const { code, sourceMap, meta } = fileResult
 
+    const coverageData = meta.hasCoverageData ? await readCoverageData(cachedFilePath) : undefined
+    if (meta.hasCoverageData && !coverageData) {
+      debugFs?.(
+        `${c.red('[empty]')} ${cachedFilePath} exists, but its coverage data doesn't, transforming by vite instead`,
+      )
+      return
+    }
+
     debugFs?.(`${c.green('[read]')} ${meta.id} is cached in ${cachedFilePath}`)
 
     return {
@@ -175,7 +183,7 @@ export class FileSystemModuleCache {
       dynamicDeps: meta.dynamicDeps,
       staticMocks: meta.staticMocks,
       hasCoverageData: meta.hasCoverageData,
-      coverageData: meta.hasCoverageData ? await readCoverageData(cachedFilePath) : undefined,
+      coverageData,
     }
   }
 
