@@ -16,6 +16,7 @@ import type {
 import { EventEmitter } from 'node:events'
 import { createDefer } from '@vitest/utils/helpers'
 import { createBirpc } from 'birpc'
+import { canPreloadEnvironment } from '../../integrations/env/preload'
 import { createMethodsRPC, createModuleFetcher, prewarmModuleGraph } from './rpc'
 
 enum RunnerState {
@@ -225,6 +226,25 @@ export class PoolRunner {
     this.worker.on('error', this.emitWorkerError)
     this.worker.on('exit', this.emitUnexpectedExit)
     this.worker.on('message', this.emitWorkerMessage)
+
+    if (this.canPreloadEnvironment()) {
+      this.postMessage({
+        __vitest_worker_request__: true,
+        type: 'preload',
+        environment: this.environment.name,
+      })
+    }
+  }
+
+  private canPreloadEnvironment(): boolean {
+    return (
+      (this.worker.name === 'forks' || this.worker.name === 'threads') &&
+      canPreloadEnvironment(this.environment.name) &&
+      // OpenTelemetry and the module hooks are registered before the environment is loaded
+      !this._traces.isEnabled() &&
+      !this.project.config.openTelemetry?.enabled &&
+      this.project.config.experimental.viteModuleRunner !== false
+    )
   }
 
   async start(options: { workerId: number; memoryLimit?: number | null }): Promise<void> {

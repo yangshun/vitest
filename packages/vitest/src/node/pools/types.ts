@@ -87,6 +87,10 @@ export type WorkerRequest = { __vitest_worker_request__: true } & (
       }
     }
   | {
+      type: 'preload'
+      environment: string
+    }
+  | {
       type: 'stop'
       otelCarrier?: OTELCarrier
     }

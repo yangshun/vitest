@@ -8,6 +8,7 @@ import Module from 'node:module'
 import { measureMemory } from 'node:vm'
 import { serializeError } from '@vitest/utils/error'
 import { disableDefaultColors } from 'tinyrainbow'
+import { preloadEnvironment } from '../../integrations/env/preload'
 import { Traces } from '../../utils/traces'
 import * as listeners from '../listeners'
 import { createRuntimeRpc } from '../rpc'
@@ -141,6 +142,11 @@ export function init(worker: Options): void {
     }
 
     switch (message.type) {
+      case 'preload': {
+        preloadEnvironment(message.environment)
+        break
+      }
+
       case 'start': {
         process.env.VITEST_POOL_ID = String(message.poolId)
         process.env.VITEST_WORKER_ID = String(message.workerId)
