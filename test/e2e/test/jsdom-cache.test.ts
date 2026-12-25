@@ -131,6 +131,17 @@ test('a cache with another source than the installed package is replaced', async
   expect(readFileSync(path).includes(mark[0])).toBe(true)
 })
 
+test('a cache with another version of a dependency is replaced', async () => {
+  const { root, path } = await createCache()
+  const target = readFileSync(path, 'latin1').match(/"tough-cookie":\d/)![0]
+  editCache(path, [mark, [target, target.replace(/\d/, (digit) => (digit === '1' ? '2' : '1'))]])
+
+  const run = await runVitest({ ...config, root }, ['probe-0'])
+  expect(run.stderr).toBe('')
+  expect(results(run.results)).toEqual([installed])
+  expect(readFileSync(path).includes(mark[0])).toBe(true)
+})
+
 test.for([
   ['damaged', (content: Buffer) => content.fill(1, content.length / 2, content.length / 2 + 100)],
   ['incomplete', (content: Buffer) => content.subarray(0, content.length / 2)],

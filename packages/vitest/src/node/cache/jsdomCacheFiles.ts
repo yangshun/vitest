@@ -1,4 +1,4 @@
-import type { JsdomCacheRequest } from '../../integrations/env/jsdomCache'
+import type { JsdomCacheModule, JsdomCacheRequest } from '../../integrations/env/jsdomCache'
 import { hash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -9,6 +9,7 @@ import { join, normalize } from 'pathe'
 import { parseJsdomCache, unwrapSource } from '../../integrations/env/jsdomCache'
 
 const CACHE_VERSION = 1
+const PACKAGE_RE = /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+/
 
 interface CacheFile {
   isClaimed: boolean
@@ -99,9 +100,25 @@ function isValidCache(path: string, entry: string): boolean {
           ((stats.mtimeMs === module.mtimeMs && stats.ctimeMs === module.ctimeMs) ||
             readFileSync(module.file, 'utf-8') === unwrapSource(readSource(module)))
         )
-      })
+      }) &&
+      hasSameDependencies(modules)
     )
   } catch {
     return false
   }
+}
+
+function hasSameDependencies(modules: JsdomCacheModule[]): boolean {
+  const checked = new Set<string>()
+  return modules.every(({ file, requires }) =>
+    Object.entries(requires).every(([id, target]) => {
+      const key = `${PACKAGE_RE.exec(file)?.[0]}:${id}`
+      if (id[0] === '.' || checked.has(key)) {
+        return true
+      }
+      checked.add(key)
+      const resolved = createRequire(file).resolve(id)
+      return resolved === (typeof target === 'number' ? modules[target].file : target)
+    }),
+  )
 }

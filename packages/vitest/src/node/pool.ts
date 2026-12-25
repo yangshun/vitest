@@ -214,7 +214,12 @@ export function createPool(ctx: Vitest): ProcessPool {
                 return jsdomCacheFiles.getRequest(
                   join(dirname(directory), JSDOM_CACHE_DIRNAME),
                   // V8 rejects the code of a process with other flags
-                  [execArgv, env.NODE_OPTIONS, isPreciseCoverageEnabled(ctx, env)],
+                  [
+                    pool === 'threads' ? process.execArgv : [],
+                    execArgv,
+                    env.NODE_OPTIONS,
+                    isPreciseCoverageEnabled(ctx, env),
+                  ],
                   hasEarlierRuns ||
                     jsdomFiles.length / project.config.maxWorkers >= COMPILE_CACHE_MIN_FILES_RATIO,
                 )
@@ -424,6 +429,10 @@ function isCompileCacheUseful(
 }
 
 function canUseJsdomCache({ config }: TestProject, env: PoolTask['env']) {
+  // the worker resolves other files than the main process
+  if (config.execArgv.includes('--preserve-symlinks')) {
+    return false
+  }
   return (
     !process.versions.pnp &&
     !process.versions.deno &&
