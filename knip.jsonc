@@ -89,6 +89,7 @@
         "src/public/*.ts",
         "src/node/cli.ts",
         "src/integrations/spy.ts",
+        "src/node/cache/cacheWriterThread.ts",
         "src/runtime/nodejsWorkerLoader.ts",
         "src/runtime/runVmTests.ts",
         "src/runtime/workers/*.ts",

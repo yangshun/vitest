@@ -10,9 +10,11 @@ import { basename, dirname, join, relative } from 'pathe'
 import c from 'tinyrainbow'
 import { searchForWorkspaceRoot } from 'vite'
 import { createDebugger } from '../../utils/debugger'
-import { appendCacheMeta, appendSourceMap, splitCachedModule } from '../../utils/moduleSourceMap'
+import { splitCachedModule } from '../../utils/moduleSourceMap'
 import { withLabel } from '../reporters/renderers/utils'
 import { forgetCacheDirTag, tagCacheDir } from './cachedirTag'
+import { createTmpPath } from './cachedModuleFile'
+import { CacheWriter } from './cacheWriter'
 
 const debugFs = createDebugger('vitest:cache:fs')
 const debugMemory = createDebugger('vitest:cache:memory')
@@ -73,6 +75,7 @@ export class FileSystemModuleCache {
   private manifests = new Map<string, ManifestState>()
   private manifestEntries = new WeakMap<DevEnvironment, ManifestEntries>()
 
+  private writer = new CacheWriter(atomicWriteFile)
   private createdCachePath: string | undefined
   private readModules = new Set<string>()
   private transformedModules = new Set<string>()
@@ -203,13 +206,12 @@ export class FileSystemModuleCache {
         result.hasCoverageData &&
           atomicWriteFile(getCoverageDataPath(cachedFilePath), JSON.stringify(coverageData)),
 
-        atomicWriteFile(
-          cachedFilePath,
-          appendSourceMap(
-            appendCacheMeta(fetchResult.code, this.toBase64(result)),
-            fetchResult.sourceMap,
-          ),
-        ),
+        this.writer.write({
+          path: cachedFilePath,
+          code: fetchResult.code,
+          sourceMap: fetchResult.sourceMap,
+          meta: JSON.stringify(result),
+        }),
       ])
     }
   }
@@ -241,11 +243,6 @@ export class FileSystemModuleCache {
     if (!file.startsWith(`${server.config.root}/`) && existsSync(file)) {
       server.watcher.add(file)
     }
-  }
-
-  private toBase64(obj: unknown) {
-    const json = JSON.stringify(obj)
-    return Buffer.from(json).toString('base64')
   }
 
   private fromBase64(obj: string): CachedInlineModuleMeta {
@@ -632,8 +629,7 @@ async function readManifestContent(path: string): Promise<ManifestContent> {
  * Added in https://github.com/vitest-dev/vitest/pull/7531
  */
 export async function atomicWriteFile(realFilePath: string, data: string): Promise<void> {
-  const dir = dirname(realFilePath)
-  const tmpFilePath = join(dir, `.tmp-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+  const tmpFilePath = createTmpPath(realFilePath)
 
   try {
     await writeFile(tmpFilePath, data, 'utf-8')
