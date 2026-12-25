@@ -402,36 +402,30 @@ describe.runIf(process.platform === 'linux')('compile cache next to the module c
       pool: 'forks',
       execArgv: ['--log-function-events', '--no-logfile-per-isolate', `--logfile=${logs}/%p.log`],
     } as const
-    const { root } = await runInlineTests(probeFiles(4), config)
-    readdirSync(logs).forEach((log) => rmSync(join(logs, log)))
+    const takeCompiledFunctions = () => {
+      const compiled = new Set<string | undefined>()
+      for (const file of readdirSync(logs)) {
+        const log = join(logs, file)
+        for (const line of readFileSync(log, 'utf-8').split('\n')) {
+          const values = line.split(',')
+          if (values[1] === 'interpreter') {
+            compiled.add(values.at(-1))
+          }
+        }
+        rmSync(log)
+      }
+      return ['startTests', 'collectTests', 'runSuite', 'runTest'].filter((name) =>
+        compiled.has(name),
+      )
+    }
 
-    const { stderr } = await runVitest({ ...config, root }, ['probe-0.test.js'])
-    expect(stderr).toBe('')
-    const [log] = readdirSync(logs)
-    const events = readFileSync(join(logs, log), 'utf-8')
-      .split('\n')
-      .map((line) => line.split(','))
-    const functions = ['startTests', 'collectTests', 'runSuite', 'runTest'].map((name) => {
-      const find = (event: string, position?: string) =>
-        events.find(
-          (line) =>
-            line[1] === event &&
-            line.at(-1) === name &&
-            (!position || line.slice(2, 5).join() === position),
-        )
-      // callbacks inside of the function can have the same name
-      const position = find('first-execution')?.slice(2, 5).join()
-      const isCompiled = position && find('interpreter', position)
-      return `${name}: ${position ? 'called' : 'not called'}, ${isCompiled ? 'compiled' : 'cached'}`
-    })
-    expect(functions).toMatchInlineSnapshot(`
-      [
-        "startTests: called, cached",
-        "collectTests: called, cached",
-        "runSuite: called, cached",
-        "runTest: called, cached",
-      ]
-    `)
+    const first = await runInlineTests(probeFiles(4), config)
+    expect(first.stderr).toBe('')
+    expect(takeCompiledFunctions()).toEqual(['startTests', 'collectTests', 'runSuite', 'runTest'])
+
+    const second = await runVitest({ ...config, root: first.root }, ['probe-0.test.js'])
+    expect(second.stderr).toBe('')
+    expect(takeCompiledFunctions()).toEqual([])
   })
 
   test('a few test files use it from the second run', async () => {
