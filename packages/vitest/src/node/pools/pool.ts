@@ -12,6 +12,7 @@ import { VmForksPoolWorker } from './workers/vmForksWorker'
 import { VmThreadsPoolWorker } from './workers/vmThreadsWorker'
 
 const WORKER_START_TIMEOUT = 90_000
+const MAX_SPARE_RUNNERS = 2
 
 // options that run user code or open a port as soon as the worker spawns
 const PRELOAD_OPTIONS_RE = /(?:^|\s)(?:-r|--(?:require|import|(?:experimental-)?loader|inspect))/
@@ -45,8 +46,8 @@ export class Pool {
   private queue: QueuedTask[] = []
   private activeTasks: ActiveTask[] = []
   private sharedRunners: PoolRunner[] = []
-  // spawned while all workers are busy, always belongs to the next task in the queue
-  private spare: SpareRunner | undefined
+  // spawned while all workers are busy, always belong to the next tasks in the queue
+  private spares: SpareRunner[] = []
   private exitPromises: Promise<void>[] = []
   private _isCancelling: boolean = false
 
@@ -165,7 +166,7 @@ export class Pool {
 
         // Start running the test in the worker
         runner.request(method, task.context)
-        this.spawnSpareRunner()
+        this.spawnSpareRunners()
       }
 
       await resolver.promise
@@ -241,7 +242,7 @@ export class Pool {
     await Promise.all(this.activeTasks.map((task) => task.cancelTask({ force })))
     this.activeTasks = []
 
-    this.spare?.discard()
+    this.spares.slice().forEach((spare) => spare.discard())
 
     await Promise.all(this.sharedRunners.map((runner) => runner.stop()))
     this.sharedRunners = []
@@ -261,37 +262,54 @@ export class Pool {
   }
 
   /**
-   * Spawns the worker of the next isolated test file while the current ones are running.
-   * It only loads Vitest and waits, nothing from the user runs until the task starts.
+   * Spawns the workers of the next isolated test files while the current ones are running.
+   * They only load Vitest and wait, nothing from the user runs until the task starts.
    */
-  private spawnSpareRunner(): void {
-    const next = this.queue[0]
-    if (!next || this.spare || !canSpawnEarly(next.task)) {
-      return
-    }
-
-    const { task, method } = next
-    const runner = this.getPoolRunner(task, method)
-    // if the spare worker fails, the task spawns a new one and reports its errors
-    const discard = () => {
-      if (this.spare?.runner === runner) {
-        this.spare = undefined
-        this.exitPromises.push(runner.stop({ force: true }).catch(() => {}))
+  private spawnSpareRunners(): void {
+    for (const { task, method } of this.queue.slice(0, MAX_SPARE_RUNNERS)) {
+      if (!canSpawnEarly(task)) {
+        return
+      }
+      if (!this.spares.some((spare) => spare.task === task)) {
+        this.spawnSpareRunner(task, method)
       }
     }
-    this.spare = { task, runner, discard }
-    runner.on('error', discard)
-    runner.spawn().catch(discard)
+  }
+
+  private spawnSpareRunner(task: PoolTask, method: 'run' | 'collect'): void {
+    const runner = this.getPoolRunner(task, method)
+    const spare: SpareRunner = {
+      task,
+      runner,
+      // if the spare worker fails, the task spawns a new one and reports its errors
+      discard: () => {
+        if (this.removeSpare(spare)) {
+          this.exitPromises.push(runner.stop({ force: true }).catch(() => {}))
+        }
+      },
+    }
+    this.spares.push(spare)
+    runner.on('error', spare.discard)
+    runner.spawn().catch(spare.discard)
   }
 
   private takeSpareRunner(task: PoolTask): PoolRunner | undefined {
-    if (this.spare?.task !== task) {
+    const spare = this.spares.find((spare) => spare.task === task)
+    if (!spare) {
       return undefined
     }
-    const { runner, discard } = this.spare
-    this.spare = undefined
-    runner.off('error', discard)
-    return runner
+    this.removeSpare(spare)
+    spare.runner.off('error', spare.discard)
+    return spare.runner
+  }
+
+  private removeSpare(spare: SpareRunner): boolean {
+    const index = this.spares.indexOf(spare)
+    if (index === -1) {
+      return false
+    }
+    this.spares.splice(index, 1)
+    return true
   }
 
   private getPoolRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner {

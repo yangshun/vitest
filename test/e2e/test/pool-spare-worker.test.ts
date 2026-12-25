@@ -14,12 +14,12 @@ test('ids', ({ task }) => {
 })
 `
 
-function markSecondWorker() {
+function markWorker(index: number) {
   const { root } = useTmpFS({})
   const marker = resolve(root, 'spawned')
   let workers = 0
   const onWorker = () => {
-    if (++workers === 2) {
+    if (++workers === index) {
       writeFileSync(marker, '')
     }
   }
@@ -30,8 +30,8 @@ function markSecondWorker() {
   return { marker, getWorkers: () => workers }
 }
 
-test('the next worker spawns while the current test file is running', async () => {
-  const { marker, getWorkers } = markSecondWorker()
+test('the next two workers spawn while the current test file is running', async () => {
+  const { marker, getWorkers } = markWorker(3)
 
   const { stderr, testTree } = await runInlineTests(
     {
@@ -39,11 +39,13 @@ test('the next worker spawns while the current test file is running', async () =
         import { existsSync } from 'node:fs'
         import { expect, test } from 'vitest'
 
-        test('waits for the next worker', async () => {
+        test('waits for the next workers', async () => {
           await expect.poll(() => existsSync(${JSON.stringify(marker)}), { timeout: 10_000 }).toBe(true)
         }, 15_000)
       `,
       '2-second.test.js': idsTest,
+      '3-third.test.js': idsTest,
+      '4-fourth.test.js': idsTest,
     },
     { pool: 'threads', maxWorkers: 1, sequence: { sequencer: StableTestFileOrderSorter } },
   )
@@ -52,18 +54,24 @@ test('the next worker spawns while the current test file is running', async () =
   expect(testTree()).toMatchInlineSnapshot(`
     {
       "1-first.test.js": {
-        "waits for the next worker": "passed",
+        "waits for the next workers": "passed",
       },
       "2-second.test.js": {
         "ids": "passed",
       },
+      "3-third.test.js": {
+        "ids": "passed",
+      },
+      "4-fourth.test.js": {
+        "ids": "passed",
+      },
     }
   `)
-  expect(getWorkers()).toBe(2)
+  expect(getWorkers()).toBe(4)
 })
 
 test('the next worker does not spawn while a benchmark is running', async () => {
-  const { marker, getWorkers } = markSecondWorker()
+  const { marker, getWorkers } = markWorker(2)
 
   const { stderr, testTree } = await runInlineTests(
     {
