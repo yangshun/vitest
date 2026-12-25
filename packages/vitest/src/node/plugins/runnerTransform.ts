@@ -52,7 +52,13 @@ export function ModuleRunnerTransform(): VitePlugin {
           if (name !== 'client' || !browserEnabled) {
             environment.dev.preTransformRequests = false
           }
-          environment.keepProcessEnv = true
+          // Vite replaces `process.env.NODE_ENV` in the code it serves to the browser. Without
+          // this flag it does that once for optimized dependencies instead of in every run,
+          // but the optimizer ignores a custom value from `define`
+          environment.keepProcessEnv =
+            name !== 'client' ||
+            !browserEnabled ||
+            [config.define, environment.define].some((define) => define?.['process.env.NODE_ENV'])
         }
       },
     },
