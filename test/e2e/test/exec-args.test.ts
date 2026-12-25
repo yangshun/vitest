@@ -1,6 +1,6 @@
 import { x } from 'tinyexec'
 import { expect, test } from 'vitest'
-import { runVitest } from '../../test-utils'
+import { runInlineTests, runVitest } from '../../test-utils'
 
 const [nodeMajor, nodeMinor] = process.version.slice(1).split('.').map(Number)
 
@@ -80,4 +80,34 @@ test('should let allowed args pass to workers', async () => {
 
   expect(stderr).toBe('')
   expect(stdout).toContain('✓ allowed-exec-argv.test.ts')
+})
+
+test('threads start with a larger young generation', async () => {
+  const { stderr, results } = await runInlineTests(
+    {
+      'basic.test.js': `
+        import { PerformanceObserver } from 'node:perf_hooks'
+        import { setTimeout } from 'node:timers/promises'
+        import { test } from 'vitest'
+
+        test('allocates 40MB', async ({ task }) => {
+          task.meta.collections = 0
+          new PerformanceObserver((list) => {
+            task.meta.collections += list.getEntries().length
+          }).observe({ entryTypes: ['gc'] })
+          for (let i = 0; i < 400_000; i++) {
+            globalThis.garbage = Array.from({ length: 10 }, () => i)
+          }
+          await setTimeout(50)
+        })
+      `,
+    },
+    { pool: 'threads' },
+  )
+
+  expect(stderr).toBe('')
+  const [testCase] = results[0].children.allTests()
+  const { collections } = testCase.meta() as { collections: number }
+  // 8 to 9 collections, 24 to 25 with the default size
+  expect(collections).toBeLessThan(16)
 })

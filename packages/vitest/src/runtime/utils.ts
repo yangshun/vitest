@@ -3,6 +3,8 @@ import type { WorkerGlobalState } from '../types/worker'
 
 const NAME_WORKER_STATE = '__vitest_worker__'
 
+export const YOUNG_GENERATION_FLAG = '--min-semi-space-size=16'
+
 export class EnvironmentTeardownError extends Error {
   name = 'EnvironmentTeardownError'
 }
