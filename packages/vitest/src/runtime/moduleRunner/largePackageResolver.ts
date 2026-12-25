@@ -14,7 +14,7 @@ const { register, registerHooks } = module
 const LARGE_PACKAGE_JSON_SIZE = 16 * 1024
 const RELATIVE_JS_RE = /^\.\.?\/[\w./-]+\.js$/
 // everything that can run code or register hooks before the worker starts, or restrict file access
-const PRELOAD_RE = /(?:^|[\s"])-r|require|import|loader|config-file|permission/
+const PRELOAD_RE = /(?:^|[\s"])-r|require|import(?!-meta-resolve)|loader|config-file|permission/
 
 interface ResolvedDirectory {
   /** The url without symlinks */

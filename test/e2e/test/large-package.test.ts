@@ -3,6 +3,9 @@ import { resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { runInlineTests, runVitest, useFS } from '../../test-utils'
 
+const hasRegisterHooks = 'registerHooks' in process.getBuiltinModule('node:module')
+const nodeMajor = Number.parseInt(process.versions.node)
+
 const entries = Object.fromEntries(
   Array.from({ length: 1000 }, (_, i) => [`./entry-${i}`, { import: './index.js' }]),
 )
@@ -68,6 +71,60 @@ test('loads the files of a package with a large package.json once', async () => 
     }
   `)
 })
+
+// the hook is only visible in the stack of a failed require
+test.runIf(hasRegisterHooks && nodeMajor < 26)(
+  'uses a module hook only while a package with a large package.json is imported',
+  async () => {
+    const { stderr, testTree } = await runInlineTests(
+      {
+        'node_modules/large/package.json': largePackage('large', 'module'),
+        'node_modules/large/index.js': `
+          import { createRequire } from 'node:module'
+          import './a.js'
+
+          const require = createRequire(import.meta.url)
+
+          export function hasHook() {
+            try {
+              require('./missing.cjs')
+            } catch (error) {
+              return error.stack.includes('customization_hooks')
+            }
+          }
+          export const duringImport = hasHook()
+        `,
+        'node_modules/large/a.js': ``,
+        'node_modules/small/package.json':
+          '{ "name": "small", "type": "module", "main": "./index.js" }',
+        'node_modules/small/index.js': `
+          import { createRequire } from 'node:module'
+
+          export let hasHook = false
+          try {
+            createRequire(import.meta.url)('./missing.cjs')
+          } catch (error) {
+            hasHook = error.stack.includes('customization_hooks')
+          }
+        `,
+        'basic.test.js': `
+          import { expect, test } from 'vitest'
+
+          test('uses a hook', async () => {
+            const small = await import('small')
+            const large = await import('large')
+            expect(small.hasHook).toBe(false)
+            expect(large.duringImport).toBe(true)
+            expect(large.hasHook()).toBe(false)
+          })
+        `,
+      },
+      { pool: 'forks' },
+    )
+    expect(stderr).toBe('')
+    expect(testTree()).toEqual({ 'basic.test.js': { 'uses a hook': 'passed' } })
+  },
+)
 
 test.for(['missing.js', 'nested/missing.js'])(
   'reports the missing file %s of a package with a large package.json',
@@ -167,7 +224,7 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
-test.skipIf(!('registerHooks' in process.getBuiltinModule('node:module')))(
+test.runIf(hasRegisterHooks)(
   'module hooks of the user see the imports of a package with a large package.json',
   async () => {
     const other = {
