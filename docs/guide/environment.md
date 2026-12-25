@@ -49,8 +49,8 @@ import type { Environment } from 'vitest/runtime'
 export default <Environment>{
   name: 'custom',
   viteEnvironment: 'ssr',
-  // optional - set to false when "setupVM" is fast, so vm pools
-  // do not transform the import graph while it runs
+  // optional - set to false if vm pools should not
+  // transform the import graph while "setupVM" runs
   prewarmModules: true,
   // optional - only if you support "vmForks" or "vmThreads" pools
   async setupVM() {
