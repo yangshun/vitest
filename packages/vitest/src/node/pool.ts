@@ -225,6 +225,18 @@ export function createPool(ctx: Vitest): ProcessPool {
       results.push(...groupResults)
     }
 
+    // a rerun usually needs one worker, so it does not have to wait for the startup
+    const lastTask = taskGroups.at(-1)?.tasks.at(-1)
+    if (
+      lastTask &&
+      method === 'run' &&
+      ctx.config.watch &&
+      !ctx.isCancelling &&
+      !ctx._traces.isEnabled()
+    ) {
+      pool.prepareRerun(lastTask, method)
+    }
+
     const errors = results
       .filter((result) => result.status === 'rejected')
       .map((result) => result.reason)

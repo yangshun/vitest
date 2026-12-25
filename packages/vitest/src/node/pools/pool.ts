@@ -15,7 +15,8 @@ const WORKER_START_TIMEOUT = 90_000
 const MAX_SPARE_RUNNERS = 2
 
 // options that run user code or open a port as soon as the worker spawns
-const PRELOAD_OPTIONS_RE = /(?:^|\s)(?:-r|--(?:require|import|(?:experimental-)?loader|inspect))/
+const PRELOAD_OPTIONS_RE =
+  /(?:^|[\s"])(?:-r|--(?:require|import|(?:experimental-)?loader|inspect|experimental-(?:default-)?config-file))/
 
 interface Options {
   distPath: string
@@ -35,6 +36,7 @@ interface ActiveTask extends QueuedTask {
 
 interface SpareRunner {
   task: PoolTask
+  method: 'run' | 'collect'
   runner: PoolRunner
   discard: () => void
 }
@@ -46,10 +48,11 @@ export class Pool {
   private queue: QueuedTask[] = []
   private activeTasks: ActiveTask[] = []
   private sharedRunners: PoolRunner[] = []
-  // spawned while all workers are busy, always belong to the next tasks in the queue
+  // spawned for the next tasks in the queue, or for the next rerun in watch mode
   private spares: SpareRunner[] = []
   private exitPromises: Promise<void>[] = []
   private _isCancelling: boolean = false
+  private _isClosed: boolean = false
 
   constructor(
     private options: Options,
@@ -91,7 +94,7 @@ export class Pool {
 
     try {
       let isMemoryLimitReached = false
-      const runner = this.takeSpareRunner(task) ?? this.getPoolRunner(task, method)
+      const runner = this.takeSpareRunner(task, method) ?? this.getPoolRunner(task, method)
 
       // `setMaxWorkers` can replace the map for the next group before this id is freed
       const workerIds = this.workerIds
@@ -242,7 +245,7 @@ export class Pool {
     await Promise.all(this.activeTasks.map((task) => task.cancelTask({ force })))
     this.activeTasks = []
 
-    this.spares.slice().forEach((spare) => spare.discard())
+    this.discardSpares()
 
     await Promise.all(this.sharedRunners.map((runner) => runner.stop()))
     this.sharedRunners = []
@@ -257,6 +260,7 @@ export class Pool {
   }
 
   async close(): Promise<void> {
+    this._isClosed = true
     await this.cancel()
     stopWatchdog()
   }
@@ -276,10 +280,27 @@ export class Pool {
     }
   }
 
+  /**
+   * Keeps a worker ready for the next run, it is used only if its options are still the same.
+   */
+  prepareRerun(task: PoolTask, method: 'run' | 'collect'): void {
+    if (
+      !this._isClosed &&
+      !this._isCancelling &&
+      this.spares.length === 0 &&
+      canSpawnEarly(task) &&
+      // the env file can change before the next run
+      !task.execArgv.some((option) => option.startsWith('--env-file'))
+    ) {
+      this.spawnSpareRunner(task, method)
+    }
+  }
+
   private spawnSpareRunner(task: PoolTask, method: 'run' | 'collect'): void {
     const runner = this.getPoolRunner(task, method)
     const spare: SpareRunner = {
       task,
+      method,
       runner,
       // if the spare worker fails, the task spawns a new one and reports its errors
       discard: () => {
@@ -293,14 +314,23 @@ export class Pool {
     runner.spawn().catch(spare.discard)
   }
 
-  private takeSpareRunner(task: PoolTask): PoolRunner | undefined {
-    const spare = this.spares.find((spare) => spare.task === task)
+  private takeSpareRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner | undefined {
+    const spare = this.spares.find(
+      (spare) => spare.method === method && isEqualSpawn(spare.task, task),
+    )
     if (!spare) {
+      // spares of the current run match its tasks, so these are left from the previous one
+      this.discardSpares()
       return undefined
     }
     this.removeSpare(spare)
     spare.runner.off('error', spare.discard)
+    spare.runner.reconfigure(task)
     return spare.runner
+  }
+
+  private discardSpares(): void {
+    this.spares.slice().forEach((spare) => spare.discard())
   }
 
   private removeSpare(spare: SpareRunner): boolean {
@@ -411,6 +441,17 @@ function canSpawnEarly({ worker, isolate, project, env }: PoolTask): boolean {
   }
   return ![...project.config.execArgv, env.NODE_OPTIONS ?? ''].some((options) =>
     PRELOAD_OPTIONS_RE.test(options),
+  )
+}
+
+function isEqualSpawn(a: PoolTask, b: PoolTask): boolean {
+  return (
+    a === b ||
+    (a.project === b.project &&
+      a.worker === b.worker &&
+      a.isolate === b.isolate &&
+      deepEqual(a.execArgv, b.execArgv) &&
+      deepEqual(a.env, b.env))
   )
 }
 

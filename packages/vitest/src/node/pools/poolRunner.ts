@@ -74,7 +74,7 @@ export class PoolRunner {
     rpc: [unknown]
   }> = new EventEmitter()
 
-  private _offCancel: () => void
+  private _offCancel: (() => void) | undefined
   private _rpc: BirpcReturn<RunnerRPC, RuntimeRPC>
 
   private _otel: PoolRunnerOTEL | null = null
@@ -133,8 +133,6 @@ export class PoolRunner {
         timeout: -1,
       },
     )
-
-    this._offCancel = vitest.onCancel((reason) => this._rpc.onCancel(reason))
   }
 
   /**
@@ -250,6 +248,8 @@ export class PoolRunner {
     const startedAt = performance.now()
     try {
       this._state = RunnerState.STARTING
+      // every run clears the listeners, and the worker can be spawned before the run
+      this._offCancel = this.project.vitest.onCancel((reason) => this._rpc.onCancel(reason))
 
       await this.spawn()
 
@@ -369,7 +369,7 @@ export class PoolRunner {
         .finally(() => stopSpan.end())
 
       this._eventEmitter.removeAllListeners()
-      this._offCancel()
+      this._offCancel?.()
       this._rpc.$close(new Error('[vitest-pool-runner]: Pending methods while closing rpc'))
 
       // Stop the worker process (this sets _fork/_thread to undefined)
