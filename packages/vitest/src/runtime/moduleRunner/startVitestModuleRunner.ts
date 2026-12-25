@@ -129,7 +129,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
   }
 
   // a debugger attached to the main process can attach to worker threads too
-  const needsInlineSourceMap = () => state().config.inspector.openInMainProcess || isInspectorOpen()
+  const hasInspector = () => !!state().config.inspector.openInMainProcess || isInspectorOpen()
 
   // everything that `fetchModule` treats in a special way is left to it
   function readWarmModule(url: string): WarmModule | undefined {
@@ -139,7 +139,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
       !('tmp' in warmResult) ||
       url[0] !== '/' ||
       url !== unwrapId(url) ||
-      needsInlineSourceMap() ||
+      hasInspector() ||
       getCachedVitestImport(url, state().config.root)
     ) {
       return
@@ -191,6 +191,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
         getCurrentTestFilepath: () => state().filepath,
         getEnvironmentName: environment,
         getterTracker: state().getterTracker,
+        isInspectorOpen: hasInspector,
       },
       vm,
     )
@@ -203,7 +204,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
     mocker: options.mocker,
     transport: {
       get inlineSourceMap() {
-        return needsInlineSourceMap()
+        return hasInspector()
       },
       async fetchModule(id, importer, options) {
         const resolvingModules = state().resolvingModules

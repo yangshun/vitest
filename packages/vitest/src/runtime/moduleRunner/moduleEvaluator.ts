@@ -73,6 +73,10 @@ export interface VitestModuleEvaluatorOptions {
   /**
    * @internal
    */
+  isInspectorOpen?: () => boolean
+  /**
+   * @internal
+   */
   traces?: Traces
 }
 
@@ -297,7 +301,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
 
     // most modules never use `require`, and creating it is slow
     const require =
-      REQUIRE_REFERENCE_RE.test(code) || isInspectorOpen()
+      REQUIRE_REFERENCE_RE.test(code) || (this.options.isInspectorOpen ?? isInspectorOpen)()
         ? this.createRequire(context[ssrImportMetaKey].url)
         : undefined
 

@@ -2,7 +2,7 @@ import type { InspectorNotification } from 'node:inspector'
 import { version as viteVersion } from 'vite'
 import { expect, test } from 'vitest'
 import WebSocket from 'ws'
-import { runVitestCli } from '../../test-utils'
+import { runVitestCli, useTmpFS } from '../../test-utils'
 
 type Message = Partial<InspectorNotification<any>>
 
@@ -52,6 +52,40 @@ test('--inspect-brk stops at test file', async () => {
   await vitest.waitForStdout('Test Files  1 passed (1)')
   await waitForClose()
 }, 5_000)
+
+test('a debugger of the main process can use `require` in worker threads', async () => {
+  const { root } = useTmpFS({
+    'paused.js': 'debugger',
+    'basic.test.js': /* js */ `
+      import { Session } from 'node:inspector'
+      import { expect, test } from 'vitest'
+
+      test('evaluates in a paused module', async () => {
+        const session = new Session()
+        session.connect()
+        session.post('Debugger.enable')
+        let type
+        session.on('Debugger.paused', ({ params }) => {
+          const { callFrameId } = params.callFrames[0]
+          const expression = 'typeof require'
+          session.post('Debugger.evaluateOnCallFrame', { callFrameId, expression }, (_, response) => {
+            type = response.result.value
+          })
+        })
+        await import('./paused.js')
+        session.disconnect()
+        expect(type).toBe('function')
+      })
+    `,
+    'vitest.config.js': { test: { pool: 'threads' } },
+  })
+  const { stdout, exitCode } = await runVitestCli(
+    { nodeOptions: { cwd: root, env: { NODE_OPTIONS: '--inspect=0' } } },
+    'run',
+  )
+  expect(stdout).toContain('Tests  1 passed (1)')
+  expect(exitCode).toBe(0)
+})
 
 async function createChannel(url: string) {
   const ws = new WebSocket(url, { allowSynchronousEvents: false })
