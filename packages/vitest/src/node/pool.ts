@@ -10,20 +10,22 @@ import { existsSync } from 'node:fs'
 import * as nodeos from 'node:os'
 import process from 'node:process'
 import { isatty } from 'node:tty'
-import { join, resolve } from 'pathe'
+import { dirname, join, resolve } from 'pathe'
 import { version as viteVersion } from 'vite'
 import { rootDir } from '../paths'
 import { isWindows } from '../utils/env'
 import { getWorkerMemoryLimit, stringToBytes } from '../utils/memory-limit'
 import { getSpecificationsOptions } from '../utils/test-helpers'
+import { JsdomCacheFiles } from './cache/jsdomCacheFiles'
 import { createBrowserPool } from './pools/browser'
-import { Pool } from './pools/pool'
+import { hasPreloadOptions, Pool } from './pools/pool'
 import { BaseSequencer } from './sequencers/BaseSequencer'
 
 const suppressWarningsPath = resolve(rootDir, './suppress-warnings.cjs')
 
 const COMPILE_CACHE_DIRNAME = 'compile-cache'
 const COMPILE_CACHE_MIN_FILES_RATIO = 4
+const JSDOM_CACHE_DIRNAME = 'environment-cache'
 
 type RunWithFiles = (files: TestSpecification[], invalidates?: string[]) => Promise<void>
 
@@ -42,6 +44,7 @@ interface PoolProcessOptions {
 interface CompileCache {
   directory: string
   isPersistent: boolean
+  hasEarlierRuns: boolean
 }
 
 export function getFilePoolName(project: TestProject): ResolvedConfig['pool'] {
@@ -64,6 +67,7 @@ export function createPool(ctx: Vitest): ProcessPool {
   )
 
   const options = resolveOptions(ctx)
+  const jsdomCacheFiles = new JsdomCacheFiles()
 
   let browserPool: BrowserPool | undefined
 
@@ -138,6 +142,8 @@ export function createPool(ctx: Vitest): ProcessPool {
     const projectEnvs = new WeakMap<TestProject, Partial<NodeJS.ProcessEnv>>()
     const projectExecArgvs = new WeakMap<TestProject, string[]>()
     const compileCacheFiles = countCompileCacheFilesPerWorker(specs)
+    const jsdomFiles = specs.filter((spec) => environments.get(spec)?.name === 'jsdom')
+    jsdomCacheFiles.reset()
 
     for (const group of groups) {
       if (!group) {
@@ -167,7 +173,7 @@ export function createPool(ctx: Vitest): ProcessPool {
         let env = projectEnvs.get(project)
         if (!env) {
           env = resolveWorkerEnv(project, (compileCache) =>
-            isCompileCacheUseful(project, compileCache, compileCacheFiles),
+            isCompileCacheUseful(compileCache, compileCacheFiles),
           )
           projectEnvs.set(project, env)
         }
@@ -202,6 +208,18 @@ export function createPool(ctx: Vitest): ProcessPool {
           worker: pool,
           isolate: project.config.isolate,
           memoryLimit: getMemoryLimit(ctx.config, pool) ?? null,
+          getJsdomCache: canUseJsdomCache(project, env)
+            ? () => {
+                const { directory, hasEarlierRuns } = resolveCompileCache(project)
+                return jsdomCacheFiles.getRequest(
+                  join(dirname(directory), JSDOM_CACHE_DIRNAME),
+                  // V8 rejects the code of a process with other flags
+                  [execArgv, env.NODE_OPTIONS, isPreciseCoverageEnabled(ctx, env)],
+                  hasEarlierRuns ||
+                    jsdomFiles.length / project.config.maxWorkers >= COMPILE_CACHE_MIN_FILES_RATIO,
+                )
+              }
+            : undefined,
         })
       }
     }
@@ -384,25 +402,44 @@ function getMemoryLimit(config: ResolvedConfig, pool: string) {
 // of updated packages don't pile up
 function resolveCompileCache({ config, vitest, tmpDir }: TestProject): CompileCache {
   const cacheRoot = config.fsModuleCache ? vitest.cache._modules.getCacheRoot(config) : null
+  const isPersistent = cacheRoot != null
   return {
     directory: join(cacheRoot ?? vitest._tmpDir ?? tmpDir, COMPILE_CACHE_DIRNAME),
-    isPersistent: cacheRoot != null,
+    isPersistent,
+    hasEarlierRuns: isPersistent && !vitest.cache._modules.getRunStats().createdCachePath,
   }
 }
 
 function isCompileCacheUseful(
-  project: TestProject,
-  { directory, isPersistent }: CompileCache,
+  { directory, hasEarlierRuns }: CompileCache,
   filesPerWorker: Map<string, number>,
 ) {
   // The first workers only write the cache, so without earlier runs it pays off only
   // with several times more test files than parallel workers.
-  const hasEarlierRuns =
-    isPersistent && !project.vitest.cache._modules.getRunStats().createdCachePath
   return (
     hasEarlierRuns ||
     (filesPerWorker.get(directory) ?? 0) >= COMPILE_CACHE_MIN_FILES_RATIO ||
     existsSync(directory)
+  )
+}
+
+function canUseJsdomCache({ config }: TestProject, env: PoolTask['env']) {
+  return (
+    !process.versions.pnp &&
+    !process.versions.deno &&
+    !process.versions.bun &&
+    // the pool also sets it in `env` for precise coverage
+    !process.env.NODE_DISABLE_COMPILE_CACHE &&
+    !config.env?.NODE_DISABLE_COMPILE_CACHE &&
+    // the user can expect all modules in their own directory
+    (!env.NODE_COMPILE_CACHE || !!env.VITEST_INTERNAL_COMPILE_CACHE) &&
+    !hasPreloadOptions(config.execArgv, env)
+  )
+}
+
+function isPreciseCoverageEnabled({ config }: Vitest, env: PoolTask['env']) {
+  return (
+    !!env.NODE_V8_COVERAGE || (config.coverage.enabled && config.coverage.provider !== 'istanbul')
   )
 }
 

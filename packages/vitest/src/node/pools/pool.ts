@@ -411,6 +411,7 @@ export class Pool {
       environment: task.context.environment,
       env: task.env,
       execArgv: task.execArgv,
+      getJsdomCache: task.getJsdomCache,
     }
 
     switch (task.worker) {
@@ -497,9 +498,11 @@ function canSpawnEarly({ worker, isolate, project, env }: PoolTask): boolean {
   if (project.config.benchmark.enabled) {
     return false
   }
-  return ![...project.config.execArgv, env.NODE_OPTIONS ?? ''].some((options) =>
-    PRELOAD_OPTIONS_RE.test(options),
-  )
+  return !hasPreloadOptions(project.config.execArgv, env)
+}
+
+export function hasPreloadOptions(execArgv: string[], env: PoolTask['env']): boolean {
+  return [...execArgv, env.NODE_OPTIONS ?? ''].some((options) => PRELOAD_OPTIONS_RE.test(options))
 }
 
 function isEqualSpawn(a: PoolTask, b: PoolTask): boolean {

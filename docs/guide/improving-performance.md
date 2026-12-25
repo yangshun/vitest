@@ -161,6 +161,8 @@ The `vitest` command also turns on the compile cache for its own process, on eve
 
 Note that Vitest automatically disables the compile cache in workers when the `v8` coverage provider is enabled — V8 serializes cached scripts without the source positions that precise coverage relies on.
 
+With `environment: 'jsdom'`, Vitest also keeps the source and the compiled code of `jsdom` in a single file, in the `environment-cache` folder next to `compile-cache`. `forks` and `threads` workers load it on all platforms, also with coverage. Vitest checks the file against the installed package before every run, and `require('jsdom')` in a test still returns the same module. Vitest does not use it if you set `NODE_COMPILE_CACHE` or `NODE_DISABLE_COMPILE_CACHE`, or if the workers start with options like `--import`, `--require` or `--inspect`.
+
 ## Pool
 
 By default Vitest runs tests in `pool: 'forks'`. While `'forks'` pool is better for compatibility issues ([hanging process](/guide/common-errors#failed-to-terminate-worker) and [segfaults](/guide/common-errors#segfaults-and-native-code-errors)), it may be slightly slower than `pool: 'threads'` in larger projects.

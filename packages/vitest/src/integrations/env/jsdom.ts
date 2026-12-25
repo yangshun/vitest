@@ -3,6 +3,7 @@ import type { Environment } from '../../types/environment'
 import type { JSDOMOptions } from '../../types/jsdom-options'
 import { createRequire } from 'node:module'
 import { URL as NodeURL } from 'node:url'
+import { importJsdom } from './jsdomCache'
 import { populateGlobal } from './utils'
 
 function catchWindowErrors(window: DOMWindow) {
@@ -74,7 +75,7 @@ export default <Environment>{
     NodeBlob_ = globalThis.Blob
     NodeRequest_ = globalThis.Request
 
-    const jsdomModule = await import('jsdom')
+    const jsdomModule = await importJsdom()
     const { CookieJar, JSDOM, VirtualConsole } = jsdomModule
     const {
       html = '<!DOCTYPE html>',
@@ -180,7 +181,7 @@ export default <Environment>{
     NodeBlob_ = globalThis.Blob
     NodeRequest_ = globalThis.Request
 
-    const jsdomModule = await import('jsdom')
+    const jsdomModule = await importJsdom()
     const { CookieJar, JSDOM, VirtualConsole } = jsdomModule
     const {
       html = '<!DOCTYPE html>',

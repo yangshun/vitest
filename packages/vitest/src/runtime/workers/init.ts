@@ -8,6 +8,7 @@ import Module from 'node:module'
 import { measureMemory } from 'node:vm'
 import { serializeError } from '@vitest/utils/error'
 import { disableDefaultColors } from 'tinyrainbow'
+import { writeJsdomCache } from '../../integrations/env/jsdomCache'
 import { preloadEnvironment } from '../../integrations/env/preload'
 import { Traces } from '../../utils/traces'
 import * as listeners from '../listeners'
@@ -149,7 +150,7 @@ export function init(worker: Options): void {
 
     switch (message.type) {
       case 'preload': {
-        preloadEnvironment(message.environment)
+        preloadEnvironment(message.environment, message.jsdomCache)
         break
       }
 
@@ -350,6 +351,7 @@ export function init(worker: Options): void {
           })
 
           await traces.finish()
+          await writeJsdomCache()
 
           persistCompileCache()
 

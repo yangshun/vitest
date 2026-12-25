@@ -77,6 +77,7 @@ export class PoolRunner {
     rpc: [unknown]
   }> = new EventEmitter()
 
+  private _getJsdomCache: PoolOptions['getJsdomCache']
   private _offCancel: (() => void) | undefined
   private _rpc: BirpcReturn<RunnerRPC, RuntimeRPC>
 
@@ -101,6 +102,7 @@ export class PoolRunner {
   ) {
     this.project = options.project
     this.environment = options.environment
+    this._getJsdomCache = options.getJsdomCache
 
     const vitest = this.project.vitest
     this._lastTestFiles = []
@@ -235,6 +237,7 @@ export class PoolRunner {
         __vitest_worker_request__: true,
         type: 'preload',
         environment: this.preloadedEnvironment,
+        jsdomCache: this.environment.name === 'jsdom' ? this._getJsdomCache?.() : undefined,
       })
     }
   }
