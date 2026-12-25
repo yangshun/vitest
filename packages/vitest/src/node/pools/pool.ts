@@ -22,15 +22,17 @@ interface Options {
   distPath: string
   teardownTimeout: number
   state: StateManager
+  keepOrder: boolean
 }
 
 interface QueuedTask {
   task: PoolTask
   resolver: ReturnType<typeof withResolvers>
   method: 'run' | 'collect'
+  overtaken: number
 }
 
-interface ActiveTask extends QueuedTask {
+interface ActiveTask extends Omit<QueuedTask, 'overtaken'> {
   cancelTask: (options?: { force: boolean }) => Promise<void>
 }
 
@@ -79,7 +81,7 @@ export class Pool {
     // This resolver is used to make the error handling in recursive queue easier.
     const testFinish = withResolvers()
 
-    this.queue.push({ task, resolver: testFinish, method })
+    this.queue.push({ task, resolver: testFinish, method, overtaken: 0 })
     void this.schedule()
 
     await testFinish.promise
@@ -185,8 +187,7 @@ export class Pool {
         !task.isolate &&
         runner.isStarted &&
         !isMemoryLimitReached &&
-        this.queue[0]?.task.isolate === false &&
-        isEqualRunner(runner, this.queue[0].task)
+        this.moveReusableTaskToFront(runner)
       ) {
         this.sharedRunners.push(runner)
         return this.schedule()
@@ -340,6 +341,24 @@ export class Pool {
     }
     this.spares.splice(index, 1)
     return true
+  }
+
+  private moveReusableTaskToFront(runner: PoolRunner): boolean {
+    const index = this.queue.findIndex(
+      ({ task }) => task.isolate === false && isEqualRunner(runner, task),
+    )
+
+    if (index > 0) {
+      const next = this.queue[0]
+      // the limit keeps slow files that need another worker from running last
+      if (this.options.keepOrder || next.overtaken >= this.maxWorkers) {
+        return false
+      }
+      next.overtaken++
+      this.queue.unshift(...this.queue.splice(index, 1))
+    }
+
+    return index !== -1
   }
 
   private getPoolRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner {

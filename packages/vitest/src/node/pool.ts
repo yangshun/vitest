@@ -18,6 +18,7 @@ import { getWorkerMemoryLimit, stringToBytes } from '../utils/memory-limit'
 import { getSpecificationsOptions } from '../utils/test-helpers'
 import { createBrowserPool } from './pools/browser'
 import { Pool } from './pools/pool'
+import { BaseSequencer } from './sequencers/BaseSequencer'
 
 const suppressWarningsPath = resolve(rootDir, './suppress-warnings.cjs')
 
@@ -51,6 +52,8 @@ export function createPool(ctx: Vitest): ProcessPool {
       distPath: ctx.distPath,
       teardownTimeout: ctx.config.teardownTimeout,
       state: ctx.state,
+      // custom sequencers and shuffle decide the exact order
+      keepOrder: ctx.config.sequence.sequencer !== BaseSequencer,
     },
     ctx.logger,
   )
