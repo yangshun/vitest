@@ -1,5 +1,6 @@
 import type { SpanOptions } from '@opentelemetry/api'
 import type { ExpectStatic, MatcherState } from '@vitest/expect'
+import type { SnapshotResult } from '@vitest/snapshot'
 import type { Traces } from '../../utils/traces'
 import type { Bench } from '../benchmark'
 import type { SerializedConfig } from '../config'
@@ -137,7 +138,10 @@ export class TestRunner implements VitestTestRunner {
         suite.result!.errors.push(processError(new Error(message)))
         suite.result!.state = 'fail'
       }
-      await rpc().snapshotSaved(result)
+      if (hasSnapshots(result)) {
+        // the end of the test file is reported after it, so there is no need to wait
+        rpc().snapshotSaved(result)
+      }
     }
 
     if (hasOwnRandomFakes(suite)) {
@@ -471,4 +475,16 @@ function getStartFakeRandom(
     return false
   }
   return config.fakeRandom.enableGlobally || undefined
+}
+
+function hasSnapshots(result: SnapshotResult): boolean {
+  return (
+    result.added +
+      result.matched +
+      result.unmatched +
+      result.updated +
+      result.unchecked +
+      result.uncheckedKeys.length >
+      0 || result.fileDeleted
+  )
 }

@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { assert, expect, onTestFailed, onTestFinished, test } from 'vitest'
-import { editFile, runVitest } from '../../test-utils'
+import { editFile, runInlineTests, runVitest } from '../../test-utils'
 
 function fsUpdate(file: string, updateFn: (data: string) => string) {
   fs.writeFileSync(file, updateFn(fs.readFileSync(file, 'utf-8')))
@@ -88,4 +88,42 @@ test('first obsolete then remove', async () => {
     exports[\`x 1\`] = \`0\`;
     "
   `)
+})
+
+test('includes the snapshots of a file when the file ends', async () => {
+  const snapshotTest = (count: number) => `
+    import { expect, test } from 'vitest'
+    test('basic', () => {
+      for (let i = 0; i < ${count}; i++) {
+        expect(i).toMatchSnapshot()
+      }
+    })
+  `
+  const added: Record<string, number> = {}
+  let total = 0
+  const { stderr, ctx } = await runInlineTests(
+    {
+      'none.test.js': snapshotTest(0),
+      'one.test.js': snapshotTest(1),
+      'three.test.js': snapshotTest(3),
+    },
+    {
+      update: true,
+      isolate: false,
+      maxWorkers: 1,
+      reporters: [
+        {
+          onTestModuleEnd({ project, relativeModuleId }) {
+            const { summary } = project.vitest.snapshot
+            added[relativeModuleId] = summary.added - total
+            total = summary.added
+          },
+        },
+      ],
+    },
+  )
+
+  expect(stderr).toBe('')
+  expect(added).toEqual({ 'none.test.js': 0, 'one.test.js': 1, 'three.test.js': 3 })
+  expect(ctx!.snapshot.summary).toMatchObject({ added: 4, filesAdded: 2, total: 4 })
 })
