@@ -454,6 +454,10 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
 
       // top-level `this` is the global object, as in a script
       await initModule.call(this.globalObject, ...argumentsValues)
+
+      // other modules read this object every time they use an import, and V8 reads
+      // an object without a prototype slowly until it is a prototype itself
+      Object.create(context[ssrModuleExportsKey])
     } catch (error: unknown) {
       if (!injectCjsGlobals) {
         throw enhanceMissingCjsGlobalsError(error)
