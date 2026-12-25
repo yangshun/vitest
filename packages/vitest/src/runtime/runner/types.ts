@@ -2044,4 +2044,9 @@ export interface VitestRunner {
   _cancelIfBailReached?: (test: Test) => Promise<void>
   /** @internal */
   _useTestFakes?: (test: Test) => void
+  /**
+   * `false` if nobody reads the events of the hooks. Their state is still in the task result.
+   * @internal
+   */
+  _reportsHooks?: boolean
 }

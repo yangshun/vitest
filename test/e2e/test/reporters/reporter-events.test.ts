@@ -1,4 +1,6 @@
+import type { Reporter, TestUserConfig } from 'vitest/node'
 import { describe, expect, test } from 'vitest'
+import { DefaultReporter, ForksPoolWorker } from 'vitest/node'
 import { runInlineTests } from '../../../test-utils'
 
 const testFile = `
@@ -113,4 +115,76 @@ test('synchronous reporters get the events of a single update without waiting', 
     },
   )
   expect(events.indexOf('microtask of second')).toBeGreaterThan(events.indexOf('second result'))
+})
+
+describe('hook events', () => {
+  async function getSentEvents(reporters: Reporter[], config: TestUserConfig = {}, files = {}) {
+    const sent = new Set<string>()
+    class RecordingWorker extends ForksPoolWorker {
+      name = 'recording'
+      deserialize(data: any) {
+        if (data.m === 'onTaskUpdate') {
+          data.a[1].forEach(([, event]: [string, string]) => sent.add(event))
+        }
+        return super.deserialize(data)
+      }
+    }
+    const { stderr, results } = await runInlineTests(
+      { 'basic.test.js': testFile, ...files },
+      {
+        ...config,
+        pool: {
+          name: 'recording',
+          createPoolWorker: (options) => new RecordingWorker(options),
+        },
+        reporters,
+      },
+    )
+    expect(stderr).toBe('')
+    expect(results[0].task.tasks[0].result?.hooks).toEqual({
+      beforeEach: 'pass',
+      afterEach: 'pass',
+    })
+    return Array.from(sent).filter((event) => event.includes('hook'))
+  }
+
+  const hookEvents = ['before-hook-start', 'before-hook-end', 'after-hook-start', 'after-hook-end']
+
+  test('are not sent if no reporter reads them', async () => {
+    expect(await getSentEvents([{ onTestCaseResult() {} }, new DefaultReporter()])).toEqual([])
+  })
+
+  test.for<[string, Reporter]>([
+    ['onHookStart', { onHookStart() {} }],
+    ['onHookEnd', { onHookEnd() {} }],
+    ['onTaskUpdate', { onTaskUpdate() {} }],
+    [
+      'onHookEnd of a class that extends DefaultReporter',
+      new (class extends DefaultReporter {
+        onHookEnd() {}
+      })(),
+    ],
+    [
+      'the verbose summary',
+      new DefaultReporter({ isTTY: true, summaryOptions: { verbose: true } }),
+    ],
+  ])('are sent for %s', async ([, reporter]) => {
+    expect(await getSentEvents([reporter])).toEqual(hookEvents)
+  })
+
+  test('are sent if a custom runner reads the updates', async () => {
+    const events = await getSentEvents(
+      [{ onTestCaseResult() {} }],
+      { runner: './runner.js' },
+      {
+        'runner.js': `
+          import { TestRunner } from 'vitest'
+          export default class extends TestRunner {
+            onTaskUpdate() {}
+          }
+        `,
+      },
+    )
+    expect(events).toEqual(hookEvents)
+  })
 })

@@ -195,6 +195,8 @@ export interface SerializedConfig {
   slowTestThreshold: number | undefined
   disableColors: boolean
   attachmentsDir: string
+  /** @internal */
+  reportsHooks: boolean
 }
 
 export interface SerializedCoverageConfig {

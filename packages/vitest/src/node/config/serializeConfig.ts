@@ -1,10 +1,12 @@
 import type { SerializedDiffOptions } from '@vitest/utils/diff'
 import type { SerializedConfig } from '../../runtime/config'
 import type { TestProject } from '../project'
+import type { Reporter } from '../types/reporter'
 import { resolve } from 'node:path'
 import { configDefaults } from '../../defaults'
 import { getCoverageFilesDirectory } from '../../utils/coverage'
 import { isAgent, isForceColor } from '../../utils/env'
+import { DefaultReporter } from '../reporters/default'
 
 export function serializeConfig(project: TestProject): SerializedConfig {
   const { config, globalConfig, viteConfig, vitest } = project
@@ -169,7 +171,23 @@ export function serializeConfig(project: TestProject): SerializedConfig {
       configDefaults.slowTestThreshold,
     disableColors: isAgent && !isForceColor(),
     attachmentsDir: config.attachmentsDir,
+    reportsHooks: vitest.reporters.some(readsHookEvents),
   }
+}
+
+function readsHookEvents(reporter: Reporter): boolean {
+  if (reporter.onTaskUpdate) {
+    return true
+  }
+  const { onHookStart, onHookEnd } = DefaultReporter.prototype
+  if (
+    reporter instanceof DefaultReporter &&
+    reporter.onHookStart === onHookStart &&
+    reporter.onHookEnd === onHookEnd
+  ) {
+    return reporter._showsHooks()
+  }
+  return !!(reporter.onHookStart || reporter.onHookEnd)
 }
 
 const serializableDiffKeys = [
