@@ -112,13 +112,21 @@ function hasSameDependencies(modules: JsdomCacheModule[]): boolean {
   const checked = new Set<string>()
   return modules.every(({ file, requires }) =>
     Object.entries(requires).every(([id, target]) => {
-      const key = `${PACKAGE_RE.exec(file)?.[0]}:${id}`
+      const key = `${getPackageDirectory(file)}:${id}`
       if (id[0] === '.' || checked.has(key)) {
         return true
       }
       checked.add(key)
       const resolved = createRequire(file).resolve(id)
-      return resolved === (typeof target === 'number' ? modules[target].file : target)
+      // the file inside of the package depends on the conditions of the worker
+      return (
+        getPackageDirectory(resolved) ===
+        getPackageDirectory(typeof target === 'number' ? modules[target].file : target)
+      )
     }),
   )
+}
+
+function getPackageDirectory(file: string): string | undefined {
+  return PACKAGE_RE.exec(file)?.[0]
 }

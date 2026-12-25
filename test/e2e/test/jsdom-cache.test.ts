@@ -88,6 +88,7 @@ describe.for([
   { pool: 'forks' },
   { pool: 'threads' },
   { pool: 'forks', isolate: false },
+  { pool: 'forks', execArgv: ['--conditions=browser'] },
   { pool: 'forks', coverage: { enabled: true, provider: 'v8', reporter: [] } },
 ] satisfies TestUserConfig[])('%o', (options) => {
   test('the second run writes jsdom to the cache and the next run loads it from there', async () => {

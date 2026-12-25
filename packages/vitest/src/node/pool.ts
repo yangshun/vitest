@@ -429,11 +429,10 @@ function isCompileCacheUseful(
 }
 
 function canUseJsdomCache({ config }: TestProject, env: PoolTask['env']) {
-  // the worker resolves other files than the main process
-  if (config.execArgv.includes('--preserve-symlinks')) {
-    return false
-  }
+  const options = [...config.execArgv, env.NODE_OPTIONS ?? '']
   return (
+    // the worker resolves other files than the main process
+    !options.some((option) => option.includes('--preserve-symlinks')) &&
     !process.versions.pnp &&
     !process.versions.deno &&
     !process.versions.bun &&
