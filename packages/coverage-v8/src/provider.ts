@@ -1,6 +1,7 @@
 import type { CoverageMap } from '@vitest/istanbul-lib-coverage'
 import type { ProxifiedModule } from 'magicast'
 import type { Profiler } from 'node:inspector'
+import type { AfterSuiteRunMeta } from 'vitest'
 import type {
   CoverageProvider,
   CoverageV8Options,
@@ -38,13 +39,26 @@ interface RawCoverage {
   result: ScriptCoverageWithOffset[]
 }
 
+type MergedScripts = Map<string, ScriptCoverageWithOffset>
+
+/** Coverage results of a single environment of a project that were merged while the tests were running */
+interface EarlyResult {
+  filenames: Set<string>
+  scripts: MergedScripts
+}
+
 const FILE_PROTOCOL = 'file://'
+
+const DEFAULT_PROJECT: unique symbol = Symbol.for('default-project')
 
 const debug = createDebug('vitest:coverage')
 
 export class V8CoverageProvider extends BaseCoverageProvider implements CoverageProvider {
   name = 'v8' as const
   version: string = version
+
+  private earlyResults = new Map<string | symbol, Map<string, EarlyResult>>()
+  private earlyMerge: Promise<void> = Promise.resolve()
 
   initialize(ctx: Vitest): void {
     this._initialize(ctx)
@@ -80,6 +94,76 @@ export class V8CoverageProvider extends BaseCoverageProvider implements Coverage
     }
   }
 
+  onAfterSuiteRun(meta: AfterSuiteRunMeta): void {
+    super.onAfterSuiteRun(meta)
+
+    if (typeof meta.coverage === 'string') {
+      this.mergeEarly(meta.projectName || DEFAULT_PROJECT, meta.environment, meta.coverage)
+    }
+  }
+
+  async clean(clean = true): Promise<void> {
+    this.earlyResults = new Map()
+    await super.clean(clean)
+  }
+
+  async cleanAfterRun(): Promise<void> {
+    this.earlyResults = new Map()
+    await super.cleanAfterRun()
+  }
+
+  /**
+   * The main process is mostly idle while the tests are running.
+   * If the result cannot be read, `generateCoverage` reads it again and reports the error.
+   */
+  private mergeEarly(projectName: string | symbol, environment: string, filename: string): void {
+    const results = this.earlyResults
+
+    this.earlyMerge = this.earlyMerge.then(async () => {
+      if (results !== this.earlyResults) {
+        return
+      }
+
+      const contents = await fs.readFile(filename, 'utf-8').catch(() => undefined)
+
+      if (contents === undefined || results !== this.earlyResults) {
+        return
+      }
+
+      const environments = results.get(projectName) ?? new Map<string, EarlyResult>()
+      const result = environments.get(environment) ?? { filenames: new Set(), scripts: new Map() }
+      results.set(projectName, environments)
+      environments.set(environment, result)
+
+      try {
+        this.mergeCoverage(result.scripts, JSON.parse(contents))
+        result.filenames.add(filename)
+      } catch {
+        environments.delete(environment)
+      }
+    })
+  }
+
+  private mergeCoverage(mergedScripts: MergedScripts, coverage: RawCoverage): void {
+    for (const script of coverage.result) {
+      const isExtendedContext = this.options.autoAttachSubprocess && script.isExtendedContext
+
+      // Same file can run in both module runner and child process, but with different source code
+      const key = isExtendedContext ? `extended-context:${script.url}` : script.url
+
+      const previous = mergedScripts.get(key)
+      const merged: typeof script = mergeScriptCovs(previous ? [previous, script] : [script])
+
+      merged.startOffset ||= previous?.startOffset || script.startOffset || 0
+
+      if (isExtendedContext) {
+        merged.isExtendedContext = true
+      }
+
+      mergedScripts.set(key, merged)
+    }
+  }
+
   createCoverageMap(): CoverageMap {
     return libCoverage.createCoverageMap({})
   }
@@ -89,28 +173,30 @@ export class V8CoverageProvider extends BaseCoverageProvider implements Coverage
 
     const coverageMap = this.createCoverageMap()
 
-    const mergedScripts = new Map<string, ScriptCoverageWithOffset>()
-    const autoAttachSubprocess = this.options.autoAttachSubprocess
+    let mergedScripts: MergedScripts = new Map()
+
+    await this.earlyMerge
+    const earlyResults = this.earlyResults
+    // the results can be used only once, converting them changes the scripts
+    this.earlyResults = new Map()
 
     await this.readCoverageFiles<RawCoverage>({
-      onFileRead(coverage) {
-        for (const script of coverage.result) {
-          const isExtendedContext = autoAttachSubprocess && script.isExtendedContext
+      isRead: (projectName, environment, filenames) => {
+        const result = earlyResults.get(projectName)?.get(environment)
 
-          // Same file can run in both module runner and child process, but with different source code
-          const key = isExtendedContext ? `extended-context:${script.url}` : script.url
-
-          const previous = mergedScripts.get(key)
-          const merged: typeof script = mergeScriptCovs(previous ? [previous, script] : [script])
-
-          merged.startOffset ||= previous?.startOffset || script.startOffset || 0
-
-          if (isExtendedContext) {
-            merged.isExtendedContext = true
-          }
-
-          mergedScripts.set(key, merged)
+        if (
+          !result ||
+          result.filenames.size !== filenames.length ||
+          !filenames.every((filename) => result.filenames.has(filename))
+        ) {
+          return false
         }
+
+        mergedScripts = result.scripts
+        return true
+      },
+      onFileRead: (coverage) => {
+        this.mergeCoverage(mergedScripts, coverage)
       },
       onFinished: async (project, environment) => {
         // Source maps can change based on projectName and transform mode.
@@ -123,7 +209,7 @@ export class V8CoverageProvider extends BaseCoverageProvider implements Coverage
 
         coverageMap.merge(converted)
 
-        mergedScripts.clear()
+        mergedScripts = new Map()
       },
       onDebug: debug,
     })
