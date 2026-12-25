@@ -18,13 +18,26 @@ import { COVERAGE_STORE_KEY } from './constants'
 
 const debug = createDebug('vitest:coverage')
 
+/** `hash` identifies the instrumented source, it can be missing with a custom `coverage.instrumenter` */
+type HashedFileCoverage = FileCoverageData & { hash?: string }
+
+interface ModuleCacheData {
+  inputSourceMap: InputSourceMap
+  fileCoverage?: HashedFileCoverage
+}
+
+const COVERAGE_DATA_REGEXP = new RegExp(
+  `(?<=var gcv="${COVERAGE_STORE_KEY}";var coverageData=)(\\{.*?,_coverageSchema:"\\w+",hash:"(\\w+)"\\})(?=;var coverage=)`,
+)
+
 export class IstanbulCoverageProvider extends BaseCoverageProvider implements CoverageProvider {
   name = 'istanbul' as const
   version: string = version
   instrumenter!: Instrumenter
 
   private transformedModuleIds = new Set<string>()
-  private inputSourceMaps = new WeakMap<Vite.Environment, Map<string, InputSourceMap>>()
+  private moduleCacheData = new WeakMap<Vite.Environment, Map<string, ModuleCacheData>>()
+  private fileCoverages = new Map<string, FileCoverageData>()
   private uncoveredFileCoverages = new Map<
     string,
     { coverage: FileCoverageData; inputSourceMap: InputSourceMap }
@@ -85,6 +98,12 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
   async clean(clean = true): Promise<void> {
     await super.clean(clean)
     this.uncoveredFileCoverages.clear()
+
+    // the results of edited files are removed, so their previous locations are not needed
+    this.fileCoverages.clear()
+    for (const environment of this.getEnvironments()) {
+      this.moduleCacheData.get(environment)?.forEach((data) => this.keepFileCoverage(data))
+    }
   }
 
   onFileTransform(
@@ -106,7 +125,10 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
       // Exclude in-source test's test cases
       .replaceAll(/(if +\(import\.meta\.vitest\))/g, '/* istanbul ignore next */ $1')
 
-    const code = this.instrumenter.instrumentSync(sourceCode, id, sourceMap as any)
+    const { code, fileCoverage } = extractFileCoverage(
+      this.instrumenter.instrumentSync(sourceCode, id, sourceMap as any),
+      this.instrumenter.lastFileCoverage(),
+    )
     const uncoveredKey = getUncoveredKey(id)
 
     if (uncoveredKey) {
@@ -115,7 +137,10 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
         inputSourceMap: sourceMap as InputSourceMap,
       })
     } else {
-      this.setInputSourceMap(pluginCtx.environment, id, sourceMap as InputSourceMap)
+      this.setModuleCacheData(pluginCtx.environment, id, {
+        inputSourceMap: sourceMap as InputSourceMap,
+        fileCoverage,
+      })
     }
 
     const map = this.instrumenter.lastSourceMap() as any
@@ -124,25 +149,32 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
     return { code, map }
   }
 
-  getModuleCacheData(environment: Vite.Environment, id: string): InputSourceMap | undefined {
-    return this.inputSourceMaps.get(environment)?.get(id)
+  getModuleCacheData(environment: Vite.Environment, id: string): ModuleCacheData | undefined {
+    return this.moduleCacheData.get(environment)?.get(id)
   }
 
   // Modules loaded from fsModuleCache are not passed to onFileTransform
   restoreModuleCacheData(environment: Vite.Environment, id: string, data: unknown): void {
-    this.setInputSourceMap(environment, id, data as InputSourceMap)
+    this.setModuleCacheData(environment, id, data as ModuleCacheData)
     this.transformedModuleIds.add(id)
   }
 
-  private setInputSourceMap(environment: Vite.Environment, id: string, map: InputSourceMap) {
-    let inputSourceMaps = this.inputSourceMaps.get(environment)
+  private setModuleCacheData(environment: Vite.Environment, id: string, data: ModuleCacheData) {
+    let moduleCacheData = this.moduleCacheData.get(environment)
 
-    if (!inputSourceMaps) {
-      inputSourceMaps = new Map()
-      this.inputSourceMaps.set(environment, inputSourceMaps)
+    if (!moduleCacheData) {
+      moduleCacheData = new Map()
+      this.moduleCacheData.set(environment, moduleCacheData)
     }
 
-    inputSourceMaps.set(id, map)
+    moduleCacheData.set(id, data)
+    this.keepFileCoverage(data)
+  }
+
+  private keepFileCoverage({ fileCoverage }: ModuleCacheData) {
+    if (fileCoverage?.hash) {
+      this.fileCoverages.set(fileCoverage.hash, fileCoverage)
+    }
   }
 
   createCoverageMap(): libCoverage.CoverageMap {
@@ -155,16 +187,22 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
     const coverageMap = this.createCoverageMap()
     let coverageMapByEnvironment = this.createCoverageMap()
 
-    await this.readCoverageFiles<CoverageMap>({
-      onFileRead(coverage) {
-        coverageMapByEnvironment.merge(coverage)
+    await this.readCoverageFiles<Record<string, HashedFileCoverage>>({
+      onFileRead: (coverage) => {
+        for (const filename in coverage) {
+          const { hash } = coverage[filename]
+
+          coverageMapByEnvironment.addFileCoverage({
+            ...(hash && this.fileCoverages.get(hash)),
+            ...coverage[filename],
+          })
+        }
       },
       onFinished: async (project, environment) => {
         // Source maps can change based on projectName and transform mode.
         // Coverage transform re-uses source maps so we need to separate transforms from each other.
-        const transformedCoverage = await transformCoverage(
-          coverageMapByEnvironment,
-          this.getInputSourceMaps(project, environment),
+        const transformedCoverage = await transformCoverage(coverageMapByEnvironment, (filename) =>
+          this.getInputSourceMap(project, environment, filename),
         )
         coverageMap.merge(transformedCoverage)
 
@@ -179,7 +217,11 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
       const coveredFiles = coverageMap.files()
       const uncovered = await this.getCoverageMapForUncoveredFiles(coveredFiles)
 
-      coverageMap.merge(await transformCoverage(uncovered.coverageMap, uncovered.inputSourceMaps))
+      coverageMap.merge(
+        await transformCoverage(uncovered.coverageMap, (filename) =>
+          uncovered.inputSourceMaps.get(filename),
+        ),
+      )
     }
 
     coverageMap.filter((filename) => {
@@ -296,27 +338,29 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
     return { coverageMap, inputSourceMaps }
   }
 
-  private getInputSourceMaps(project: TestProject, environment: string) {
+  private getInputSourceMap(project: TestProject, environment: string, filename: string) {
     const viteEnvironment = project.vite.environments[environment]
 
-    return viteEnvironment ? this.inputSourceMaps.get(viteEnvironment) : undefined
+    return viteEnvironment && this.getModuleCacheData(viteEnvironment, filename)?.inputSourceMap
   }
 
   // the coverage can be enabled after the tests are run
   // this means the coverage will not be injected because the modules are cached,
   // so we are invalidating all modules that don't have the istanbul coverage injected
   onEnabled(): void {
-    const environments = this.ctx.projects.flatMap((project) => [
-      ...Object.values(project.vite.environments),
-      ...Object.values(project.browser?.vite.environments || {}),
-    ])
-
     const seen = new Set<Vite.EnvironmentModuleNode>()
-    environments.forEach((environment) => {
+    this.getEnvironments().forEach((environment) => {
       environment.moduleGraph.idToModuleMap.forEach((node) => {
         this.invalidateTree(node, environment.moduleGraph, seen)
       })
     })
+  }
+
+  private getEnvironments(): Vite.DevEnvironment[] {
+    return this.ctx.projects.flatMap((project) => [
+      ...Object.values(project.vite.environments),
+      ...Object.values(project.browser?.vite.environments || {}),
+    ])
   }
 
   private invalidateTree(
@@ -337,19 +381,41 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
   }
 }
 
+/**
+ * Instrumented code contains the locations of all statements, functions and branches.
+ * Only the hits are needed when running the tests, so the locations are kept in the main process.
+ */
+function extractFileCoverage(
+  code: string,
+  fileCoverage: FileCoverageData,
+): { code: string; fileCoverage?: HashedFileCoverage } {
+  const [, coverageData, hash] = code.match(COVERAGE_DATA_REGEXP) || []
+
+  if (!hash) {
+    return { code }
+  }
+
+  const { path, s, f, b, bT, d } = fileCoverage
+  const hits = JSON.stringify({ path, s, f, b, bT, d, hash })
+
+  return {
+    // Preserve the length to not affect the source map
+    code: code.replace(coverageData, () => hits.padEnd(coverageData.length)),
+    fileCoverage: { ...fileCoverage, hash },
+  }
+}
+
 async function transformCoverage(
   coverageMap: CoverageMap,
-  inputSourceMaps?: Map<string, InputSourceMap>,
+  getInputSourceMap: (filename: string) => InputSourceMap | undefined,
 ) {
   const sourceMapStore = libSourceMaps.createSourceMapStore()
 
-  if (inputSourceMaps) {
-    for (const filename of coverageMap.files()) {
-      const inputSourceMap = inputSourceMaps.get(filename)
+  for (const filename of coverageMap.files()) {
+    const inputSourceMap = getInputSourceMap(filename)
 
-      if (inputSourceMap) {
-        sourceMapStore.registerMap(filename, inputSourceMap)
-      }
+    if (inputSourceMap) {
+      sourceMapStore.registerMap(filename, inputSourceMap)
     }
   }
 

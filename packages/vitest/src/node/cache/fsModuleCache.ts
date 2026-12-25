@@ -58,7 +58,7 @@ export class FileSystemModuleCache {
   private rootCache: string
   private lockfile: Lockfile | undefined
 
-  private version = '1.0.0-beta.11'
+  private version = '1.0.0-beta.12'
   private fsCacheRoots = new WeakMap<ResolvedConfig, string | null>()
   private fsEnvironmentHashMap = new WeakMap<DevEnvironment, string>()
   private fsCacheKeyGenerators = new WeakMap<ResolvedConfig, Set<CacheKeyIdGenerator>>()
