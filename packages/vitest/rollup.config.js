@@ -78,6 +78,9 @@ const external = [
   '@opentelemetry/api',
 ]
 
+// `expect-type` is a dependency only for its types
+const runtimeExternal = external.filter((id) => id !== 'expect-type')
+
 const dir = dirname(fileURLToPath(import.meta.url))
 
 const dtsUtils = createDtsUtils()
@@ -127,7 +130,7 @@ export default ({ watch }) =>
           }
         },
       },
-      external,
+      external: runtimeExternal,
       moduleContext: (id) => {
         // mime has `this.__classPrivateFieldGet` check which should be ignored in esm
         if (id.includes('mime/dist/src') || id.includes('mime\\dist\\src')) {

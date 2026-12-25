@@ -62,7 +62,7 @@ export function ModuleRunnerTransform(): VitePlugin {
         // In browser mode the `client` environment (and any other environment
         // consumed by the browser) is browser-managed: don't apply node-runner
         // externalization / `optimizeDeps` to it (that would discard the browser
-        // `optimizeDeps.include`, e.g. `vitest > expect-type`).
+        // `optimizeDeps.include`, e.g. `vitest > chai`).
         if (testConfig.browser?.enabled && (name === 'client' || config.consumer === 'client')) {
           return
         }

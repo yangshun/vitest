@@ -572,7 +572,6 @@ function resolveBrowserOptimizeDeps(
   // (@vitest/utils, @vitest/spy, pathe, tinyrainbow, …) are inlined into
   // these bundles.
   const include = [
-    'vitest > expect-type',
     'vitest > magic-string',
     'vitest > chai',
     'vitest > vite/module-runner',
