@@ -23,8 +23,7 @@ import type {
 import type { VitestResolver } from '../resolver'
 import type { ResolvedConfig } from '../types/config'
 import { hash } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { isExternalUrl, unwrapId } from '@vitest/utils/helpers'
 import { join } from 'pathe'
 import c from 'tinyrainbow'
@@ -41,7 +40,6 @@ const saveCachePromises = new Map<
   string,
   Promise<VitestFetchResult | FetchCachedFileSystemResult>
 >()
-const readFilePromises = new Map<string, Promise<string | null>>()
 
 export class ModuleTransformService {
   private tmpDirectories = new Set<string>()
@@ -322,7 +320,7 @@ export class ModuleTransformService {
     moduleGraphModule: EnvironmentModuleNode,
   ): Promise<string> {
     if (moduleGraphModule.file && !isVirtualFile(moduleGraphModule.file)) {
-      const result = await this.readFileConcurrently(moduleGraphModule.file)
+      const result = readSourceFile(moduleGraphModule.file)
       if (result != null) {
         return result
       }
@@ -510,7 +508,7 @@ export class ModuleTransformService {
     if (!file || isVirtualFile(file)) {
       return undefined
     }
-    return () => this.readFileConcurrently(file)
+    return async () => readSourceFile(file)
   }
 
   // the module type is a pure function of the module, so detect it at most once
@@ -564,20 +562,15 @@ export class ModuleTransformService {
 
     return savePromise
   }
+}
 
-  private readFileConcurrently(file: string): Promise<string | null> {
-    if (!readFilePromises.has(file)) {
-      readFilePromises.set(
-        file,
-        // virtual file can have a "file" property
-        readFile(file, 'utf-8')
-          .catch(() => null)
-          .finally(() => {
-            readFilePromises.delete(file)
-          }),
-      )
-    }
-    return readFilePromises.get(file)!
+// source files are small, and a sync read is much cheaper than a promise-based one
+function readSourceFile(file: string): string | null {
+  try {
+    return readFileSync(file, 'utf-8')
+  } catch {
+    // virtual file can have a "file" property
+    return null
   }
 }
 

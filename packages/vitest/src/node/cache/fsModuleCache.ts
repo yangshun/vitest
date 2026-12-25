@@ -54,11 +54,6 @@ type ManifestEntries = Record<ManifestSection, Map<string, string>>
 // named after the lockfile location and content.
 const DEFAULT_CACHE_DIRNAME = '.vitest-cache'
 
-const parallelFsCacheRead = new Map<
-  string,
-  Promise<{ code: string; sourceMap: string | undefined; meta: CachedInlineModuleMeta } | undefined>
->()
-
 export class FileSystemModuleCache {
   private rootCache: string
   private lockfile: Lockfile | undefined
@@ -132,48 +127,32 @@ export class FileSystemModuleCache {
     return Array.from(new Set(directories))
   }
 
-  private readCachedFileConcurrently(cachedFilePath: string) {
-    if (!parallelFsCacheRead.has(cachedFilePath)) {
-      parallelFsCacheRead.set(
-        cachedFilePath,
-        readFile(cachedFilePath, 'utf-8')
-          .then(
-            (content) => {
-              const { code, sourceMap, meta } = splitCachedModule(content)
-              if (meta === undefined) {
-                debugFs?.(
-                  `${c.red('[empty]')} ${cachedFilePath} exists, but doesn't have a "vitestCache" comment, transforming by vite instead`,
-                )
-                return
-              }
-
-              return {
-                code,
-                sourceMap,
-                meta: this.fromBase64(meta),
-              }
-            },
-            (error) => {
-              // another process can remove the cache at any time
-              if (error?.code !== 'ENOENT') {
-                throw error
-              }
-              debugFs?.(
-                `${c.red('[empty]')} ${cachedFilePath} doesn't exist, transforming by vite first`,
-              )
-              return undefined
-            },
-          )
-          .finally(() => {
-            parallelFsCacheRead.delete(cachedFilePath)
-          }),
-      )
+  private readCachedFile(cachedFilePath: string) {
+    let content: string
+    try {
+      // cached files are small, and a sync read is much cheaper than a promise-based one
+      content = readFileSync(cachedFilePath, 'utf-8')
+    } catch (error: any) {
+      // another process can remove the cache at any time
+      if (error?.code !== 'ENOENT') {
+        throw error
+      }
+      debugFs?.(`${c.red('[empty]')} ${cachedFilePath} doesn't exist, transforming by vite first`)
+      return
     }
-    return parallelFsCacheRead.get(cachedFilePath)!
+
+    const { code, sourceMap, meta } = splitCachedModule(content)
+    if (meta === undefined) {
+      debugFs?.(
+        `${c.red('[empty]')} ${cachedFilePath} exists, but doesn't have a "vitestCache" comment, transforming by vite instead`,
+      )
+      return
+    }
+    return { code, sourceMap, meta: this.fromBase64(meta) }
   }
 
   async getCachedModule(cachedFilePath: string): Promise<CachedInlineModuleMeta | undefined> {
-    const fileResult = await this.readCachedFileConcurrently(cachedFilePath)
+    const fileResult = this.readCachedFile(cachedFilePath)
     if (!fileResult) {
       return
     }
@@ -269,7 +248,7 @@ export class FileSystemModuleCache {
     return Buffer.from(json).toString('base64')
   }
 
-  private fromBase64(obj: string) {
+  private fromBase64(obj: string): CachedInlineModuleMeta {
     const json = Buffer.from(obj, 'base64').toString('utf-8')
     return JSON.parse(json)
   }
