@@ -310,3 +310,196 @@ test.runIf(hasRegisterHooks)(
     `)
   },
 )
+
+function pkg(name: string, version: string, rest: object = {}) {
+  return {
+    [`package.json`]: JSON.stringify({ name, version, type: 'module', ...rest }),
+    [`value.js`]: `export default '${name}@${version}'`,
+  }
+}
+
+function at(folder: string, files: Record<string, string>) {
+  return Object.fromEntries(
+    Object.entries(files).map(([file, content]) => [`node_modules/${folder}/${file}`, content]),
+  )
+}
+
+const importDep = `export { default } from 'dep/value'`
+const depExports = { exports: { './value': './value.js' } }
+
+const packages = {
+  ...at('dep', pkg('dep', '1.0.0', depExports)),
+  ...at('app', {
+    ...pkg('app', '1.0.0', {
+      exports: { '.': './index.js', './value': './self.js' },
+      // Vitest shares the resolved imports only inside packages with a large `package.json`
+      padding: 'x'.repeat(20_000),
+    }),
+    'self.js': `export default 'app itself'`,
+    'index.js': `
+      export { default as first } from './first.js'
+      export { default as second } from './deep/second.js'
+      export { default as nested } from './nested/index.js'
+      export { default as nestedDeep } from './nested/deep/index.js'
+      export { default as self } from './deep/self.js'
+      export { default as unnamed } from './unnamed/index.js'
+    `,
+    'first.js': importDep,
+    'deep/second.js': importDep,
+    'deep/self.js': `export { default } from 'app/value'`,
+    'nested/index.js': importDep,
+    'nested/deep/index.js': importDep,
+    // it hides the name of the package, so the import finds the package in \`node_modules\`
+    'unnamed/package.json': `{ "type": "module" }`,
+    'unnamed/index.js': `export { default } from 'app/value'`,
+  }),
+  ...at('app/nested/node_modules/dep', pkg('dep', '2.0.0', depExports)),
+  ...at(
+    'app/unnamed/node_modules/app',
+    pkg('app', '2.0.0', { exports: { './value': './value.js' } }),
+  ),
+}
+
+test.for(['forks', 'threads'] as const)(
+  '%s pool resolves the packages of every file like Node.js',
+  async (pool) => {
+    const { stderr, testTree } = await runInlineTests(
+      {
+        ...packages,
+        'basic.test.js': `
+          import { expect, test } from 'vitest'
+          import * as app from 'app'
+
+          test('versions', () => {
+            expect({ ...app }).toEqual({
+              first: 'dep@1.0.0',
+              second: 'dep@1.0.0',
+              nested: 'dep@2.0.0',
+              nestedDeep: 'dep@2.0.0',
+              self: 'app itself',
+              unnamed: 'app@2.0.0',
+            })
+          })
+        `,
+      },
+      { pool },
+    )
+
+    expect(stderr).toBe('')
+    expect(testTree()).toMatchInlineSnapshot(`
+      {
+        "basic.test.js": {
+          "versions": "passed",
+        },
+      }
+    `)
+  },
+)
+
+test.runIf(hasRegisterHooks)('a preloaded loader is asked for every import', async () => {
+  const { stderr, testTree } = await runInlineTests({
+    ...packages,
+    'loader.mjs': `
+      import module from 'node:module'
+
+      module.registerHooks({
+        resolve(specifier, context, nextResolve) {
+          if (specifier === 'dep/value') {
+            const importer = context.parentURL.split('/').pop()
+            return { url: 'data:text/javascript,export default "' + importer + '"', shortCircuit: true }
+          }
+          return nextResolve(specifier, context)
+        },
+      })
+    `,
+    'vitest.config.js': `
+      export default {
+        test: { pool: 'forks', execArgv: ['--import', new URL('./loader.mjs', import.meta.url).href] },
+      }
+    `,
+    'basic.test.js': `
+      import { expect, test } from 'vitest'
+      import { first, second } from 'app'
+
+      test('importers', () => {
+        expect([first, second]).toEqual(['first.js', 'second.js'])
+      })
+    `,
+  })
+
+  expect(stderr).toBe('')
+  expect(testTree()).toMatchInlineSnapshot(`
+    {
+      "basic.test.js": {
+        "importers": "passed",
+      },
+    }
+  `)
+})
+
+test.runIf(hasRegisterHooks && nodeMajor < 26)(
+  'a package is resolved once while a large package is imported',
+  async () => {
+    const { stderr, testTree } = await runInlineTests(
+      {
+        ...packages,
+        ...at('app', {
+          'index.js': `
+          import { rmSync } from 'node:fs'
+
+          const { default: first } = await import('./first.js')
+          // Node.js does not find the file again, but the module is already loaded
+          rmSync(new URL('../dep/value.js', import.meta.url))
+          const { default: second } = await import('./deep/second.js')
+          export { first, second }
+        `,
+        }),
+        'basic.test.js': `
+        import { expect, test } from 'vitest'
+        import { first, second } from 'app'
+
+        test('values', () => {
+          expect([first, second]).toEqual(['dep@1.0.0', 'dep@1.0.0'])
+        })
+      `,
+      },
+      { pool: 'forks' },
+    )
+
+    expect(stderr).toBe('')
+    expect(testTree()).toMatchInlineSnapshot(`
+    {
+      "basic.test.js": {
+        "values": "passed",
+      },
+    }
+  `)
+  },
+)
+
+test('a failed require in a large package keeps its location', async () => {
+  const { stderr } = await runInlineTests(
+    {
+      ...packages,
+      ...at('app', {
+        'index.js': `import './fail.cjs'`,
+        'fail.cjs': `
+function load() {
+  return require('missing-package')
+}
+load()
+`,
+      }),
+      'basic.test.js': `import 'app'`,
+    },
+    { pool: 'forks' },
+  )
+
+  const frames = stderr.split('\n').filter((line) => line.includes('❯'))
+  expect(frames).toMatchInlineSnapshot(`
+    [
+      " ❯ load node_modules/app/fail.cjs:3:10",
+      " ❯ Object.<anonymous> node_modules/app/fail.cjs:5:1",
+    ]
+  `)
+})

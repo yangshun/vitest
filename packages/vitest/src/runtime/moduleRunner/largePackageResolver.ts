@@ -1,5 +1,5 @@
 import type { ModuleHooks, ResolveFnOutput, ResolveHookContext, ResolveHookSync } from 'node:module'
-import { lstatSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, statSync } from 'node:fs'
 import module from 'node:module'
 import { fileURLToPath, URL } from 'node:url'
 import { dirname, join } from 'pathe'
@@ -8,11 +8,18 @@ import { dirname, join } from 'pathe'
 // ".js" file. date-fns has 300 files and a 200 KB package.json, so this takes longer than
 // everything else in the worker. While such a package is imported, a hook resolves the files
 // of a directory like the first one that Node.js has resolved there.
+// The same field is parsed for every import of another package. MUI has 1400 of them, but only
+// 150 different ones, so the hook resolves each of them once.
 
 const { register, registerHooks } = module
 
 const LARGE_PACKAGE_JSON_SIZE = 16 * 1024
+// between the hook and `require`
+const HOOK_FRAMES = 5
 const RELATIVE_JS_RE = /^\.\.?\/[\w./-]+\.js$/
+const PACKAGE_RE = /^[@\w][\w./@-]*$/
+// `file://`, `file:///usr`, `file:///C:` or `file://server/share`
+const ROOT_DIRECTORY_RE = /^file:\/\/[^/]*(?:\/[^/]*)?$/
 // everything that can run code or register hooks before the worker starts, or restrict file access
 const PRELOAD_RE = /(?:^|[\s"])-r|require|import(?!-meta-resolve)|loader|config-file|permission/
 
@@ -25,6 +32,8 @@ interface ResolvedDirectory {
 const isInLargePackage = new Map<string, boolean>()
 const directories = new Map<string, ResolvedDirectory>()
 const files = new Map<string, ResolveFnOutput>()
+const scopes = new Map<string, string>()
+const packages = new Map<string, ResolveFnOutput>()
 
 let isEnabled = false
 let activeImports = 0
@@ -74,6 +83,8 @@ function removeHooks() {
   isInLargePackage.clear()
   directories.clear()
   files.clear()
+  scopes.clear()
+  packages.clear()
 }
 
 /**
@@ -81,7 +92,7 @@ function removeHooks() {
  * internal frames to the stack trace of every failed `require`.
  */
 export async function importExternalFile<T>(file: string, load: () => Promise<T>): Promise<T> {
-  if (!isEnabled || !file.endsWith('.js') || !hasLargePackageJson(dirname(file))) {
+  if (!isEnabled || !/\.m?js$/.test(file) || !hasLargePackageJson(dirname(file))) {
     return load()
   }
   activeImports++
@@ -110,7 +121,18 @@ function resolve(
   context: ResolveHookContext,
   nextResolve: Parameters<ResolveHookSync>[2],
 ): ResolveFnOutput {
-  const url = getLargePackageFile(specifier, context)
+  if (!isFileImport(context)) {
+    try {
+      return nextResolve(specifier, context)
+    } catch (error) {
+      restoreStackTrace(error)
+      throw error
+    }
+  }
+  if (PACKAGE_RE.test(specifier)) {
+    return resolvePackage(specifier, context, nextResolve)
+  }
+  const url = getLargePackageFile(specifier, context.parentURL)
   if (!url) {
     return nextResolve(specifier, context)
   }
@@ -132,18 +154,67 @@ function resolve(
   return result
 }
 
-function getLargePackageFile(
-  specifier: string,
-  { parentURL, conditions, importAttributes }: ResolveHookContext,
-): string | undefined {
-  if (
-    !RELATIVE_JS_RE.test(specifier) ||
-    typeof parentURL !== 'string' ||
-    !parentURL.startsWith('file:') ||
+/**
+ * The frames of the hook push the file that calls `require` out of the stack trace.
+ */
+function restoreStackTrace(error: unknown): void {
+  if (error instanceof Error) {
+    const { stackTraceLimit } = Error
+    Error.stackTraceLimit += HOOK_FRAMES
+    Error.captureStackTrace(error, resolve)
+    Error.stackTraceLimit = stackTraceLimit
+  }
+}
+
+function isFileImport(
+  context: ResolveHookContext,
+): context is ResolveHookContext & { parentURL: string } {
+  const { parentURL, conditions, importAttributes } = context
+  return (
+    typeof parentURL === 'string' &&
+    parentURL.startsWith('file:') &&
     // a Set before Node.js v22.18 and v24.5
-    ![...(conditions ?? [])].includes('import') ||
-    Object.keys(importAttributes ?? {}).length
-  ) {
+    [...(conditions ?? [])].includes('import') &&
+    !Object.keys(importAttributes ?? {}).length
+  )
+}
+
+function resolvePackage(
+  specifier: string,
+  context: ResolveHookContext & { parentURL: string },
+  nextResolve: Parameters<ResolveHookSync>[2],
+): ResolveFnOutput {
+  const scope = getScope(getDirectory(context.parentURL))
+  const key = [specifier, scope, ...context.conditions].join('\0')
+  const resolved = packages.get(key)
+  if (resolved) {
+    return resolved
+  }
+  const result = nextResolve(specifier, context)
+  packages.set(key, { url: result.url, format: result.format, shortCircuit: true })
+  return result
+}
+
+/**
+ * Node.js looks for a package in every `node_modules` above the importer, and in the closest
+ * `package.json` if the package imports itself. All files below the scope find the same package.
+ */
+function getScope(directory: string): string {
+  let scope = scopes.get(directory)
+  if (scope === undefined) {
+    const path = fileURLToPath(`${directory}/`)
+    const isScope =
+      ROOT_DIRECTORY_RE.test(directory) ||
+      existsSync(join(path, 'package.json')) ||
+      existsSync(join(path, 'node_modules'))
+    scope = isScope ? directory : getScope(getDirectory(directory))
+    scopes.set(directory, scope)
+  }
+  return scope
+}
+
+function getLargePackageFile(specifier: string, parentURL: string): string | undefined {
+  if (!RELATIVE_JS_RE.test(specifier)) {
     return
   }
   const url = new URL(specifier, parentURL).href
