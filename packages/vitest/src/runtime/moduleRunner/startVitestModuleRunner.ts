@@ -261,13 +261,18 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
           }
 
           const otelCarrier = traces?.getContextCarrier()
-          const result = await trackFetchTime(
-            rpc().fetch(id, importer, environment(), options, otelCarrier),
-          )
+          const fetchModule = () =>
+            trackFetchTime(rpc().fetch(id, importer, environment(), options, otelCarrier))
+          let result = await fetchModule()
           if ('cached' in result) {
-            return withModuleCode(result)
+            try {
+              return withModuleCode(result)
+            } catch {
+              // another process removed the cache, so the server has to transform the module again
+              result = await fetchModule()
+            }
           }
-          return result
+          return 'cached' in result ? withModuleCode(result) : result
         } catch (cause: any) {
           throw toModuleNotFoundError(cause, id, importer)
         } finally {
