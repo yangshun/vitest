@@ -1,11 +1,11 @@
 diff --git a/src/fake-timers-src.js b/src/fake-timers-src.js
-index 241a7ad3eeb8b5eb691439fab31a87ef13c76345..23ef7b1ee2435aa4660b15a08fdbb915d53c0eb8 100644
+index 241a7ad3eeb8b5eb691439fab31a87ef13c76345..ecf08dbd103e83914706a65f3c70bb35a7c1a567 100644
 --- a/src/fake-timers-src.js
 +++ b/src/fake-timers-src.js
-@@ -1,19 +1,6 @@
+@@ -1,19 +1,7 @@
  "use strict";
  
- const globalObject = require("@sinonjs/commons").global;
+-const globalObject = require("@sinonjs/commons").global;
 -let timersModule, timersPromisesModule;
 -if (typeof require === "function" && typeof module === "object") {
 -    try {
@@ -19,10 +19,12 @@ index 241a7ad3eeb8b5eb691439fab31a87ef13c76345..23ef7b1ee2435aa4660b15a08fdbb915
 -        // ignored
 -    }
 -}
++// `@sinonjs/commons` is slow to load and only its `global` is used
++const globalObject = typeof global !== "undefined" ? global : globalThis;
  
  /**
   * @typedef {"nextAsync" | "manual" | "interval"} TickMode
-@@ -537,7 +524,8 @@ function withGlobal(_global) {
+@@ -537,7 +525,8 @@ function withGlobal(_global) {
          isPresent.hrtime && typeof _global.process.hrtime.bigint === "function";
      isPresent.nextTick =
          _global.process && typeof _global.process.nextTick === "function";
@@ -32,7 +34,7 @@ index 241a7ad3eeb8b5eb691439fab31a87ef13c76345..23ef7b1ee2435aa4660b15a08fdbb915
      isPresent.performance =
          _global.performance && typeof _global.performance.now === "function";
      const hasPerformancePrototype =
-@@ -2577,6 +2565,7 @@ function withGlobal(_global) {
+@@ -2577,6 +2566,7 @@ function withGlobal(_global) {
          clock.uninstall = function () {
              uninstalled = true;
              clock.setTickMode({ mode: "manual" });
@@ -40,7 +42,7 @@ index 241a7ad3eeb8b5eb691439fab31a87ef13c76345..23ef7b1ee2435aa4660b15a08fdbb915
  
              if (clock.methods) {
                  const installedHrTime = "_hrtime";
-@@ -2750,6 +2739,16 @@ function withGlobal(_global) {
+@@ -2750,6 +2740,16 @@ function withGlobal(_global) {
          const clock = createClock(config.now, config.loopLimit);
          clock.shouldClearNativeTimers = config.shouldClearNativeTimers;
  
@@ -57,7 +59,7 @@ index 241a7ad3eeb8b5eb691439fab31a87ef13c76345..23ef7b1ee2435aa4660b15a08fdbb915
          clock.abortListenerMap = new Map();
  
          if (hasToFake) {
-@@ -3091,6 +3090,21 @@ function withGlobal(_global) {
+@@ -3091,6 +3091,21 @@ function withGlobal(_global) {
              }
          }
  
@@ -79,3 +81,16 @@ index 241a7ad3eeb8b5eb691439fab31a87ef13c76345..23ef7b1ee2435aa4660b15a08fdbb915
          return clock;
      }
  
+@@ -3104,11 +3119,6 @@ function withGlobal(_global) {
+     };
+ }
+ 
+-/** @type {FakeTimers} */
+-const defaultImplementation = withGlobal(globalObject);
+-
+-exports.timers = defaultImplementation.timers;
+-exports.createClock = defaultImplementation.createClock;
+-exports.install = defaultImplementation.install;
++// Vitest only uses `withGlobal`, so the default implementation is not created.
+ /** @type {WithGlobal} */
+ exports.withGlobal = withGlobal;
