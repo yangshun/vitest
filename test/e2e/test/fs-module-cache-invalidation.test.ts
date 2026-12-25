@@ -1,6 +1,6 @@
-import { readdirSync, statSync } from 'node:fs'
+import { readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { join } from 'pathe'
-import { expect, test } from 'vitest'
+import { describe, expect, test } from 'vitest'
 import { readModuleCacheFolders, runInlineTests, runVitest, useTmpFS } from '#test-utils'
 
 function cacheTimestamps(cachePath: string) {
@@ -361,4 +361,131 @@ test('a cached importer is re-transformed after its unresolved import is created
       },
     }
   `)
+})
+
+// The urls of these imports stay the same, but the files behind them don't.
+describe('a cached importer is re-transformed after its import resolves to another file', () => {
+  const importer = (specifier: string) => ({
+    'src/a.ts': `export { value } from '${specifier}'`,
+    'src/a.test.ts': /* ts */ `
+      import { expect, inject, it } from 'vitest'
+      import { value } from './a'
+      it('reads it', () => {
+        expect(value).toBe(inject('expected'))
+      })
+    `,
+  })
+
+  test.for<{
+    name: string
+    structure: Record<string, string>
+    change: (fs: ReturnType<typeof useTmpFS>) => void
+  }>([
+    {
+      name: 'a file is replaced by a folder with an index file',
+      structure: { ...importer('./b.ts'), 'src/b.ts': `export const value = 1` },
+      change(fs) {
+        rmSync(fs.resolveFile('src/b.ts'))
+        fs.createFile('src/b.ts/index.ts', `export const value = 2`)
+      },
+    },
+    {
+      name: 'a file is replaced by a link',
+      structure: {
+        ...importer('./b'),
+        'src/b.ts': `export const value = 1`,
+        // only the real location of the linked file can import this
+        'src/nested/c.ts': `export { value } from './value'`,
+        'src/nested/value.ts': `export const value = 2`,
+      },
+      change(fs) {
+        rmSync(fs.resolveFile('src/b.ts'))
+        symlinkSync(fs.resolveFile('src/nested/c.ts'), fs.resolveFile('src/b.ts'), 'file')
+      },
+    },
+    {
+      name: 'a folder is replaced by a link',
+      structure: {
+        ...importer('./b/index'),
+        'src/b/index.ts': `export const value = 1`,
+        'src/nested/c/index.ts': `export { value } from '../value'`,
+        'src/nested/value.ts': `export const value = 2`,
+      },
+      change(fs) {
+        rmSync(fs.resolveFile('src/b'), { recursive: true })
+        symlinkSync(fs.resolveFile('src/nested/c'), fs.resolveFile('src/b'), 'junction')
+      },
+    },
+    {
+      name: 'a deleted folder is replaced by a file',
+      structure: { ...importer('./b'), 'src/b/index.ts': `export const value = 1` },
+      change(fs) {
+        rmSync(fs.resolveFile('src/b'), { recursive: true })
+        fs.createFile('src/b.ts', `export const value = 2`)
+      },
+    },
+    {
+      name: 'a plugin changes the file that Vite resolves',
+      structure: {
+        ...importer('./b'),
+        'src/b.ts': `export const value = 1`,
+        'src/b.override.ts': `export const value = 2`,
+        'overrides.txt': '',
+      },
+      change(fs) {
+        fs.editFile('overrides.txt', () => 'enabled')
+      },
+    },
+  ])('$name', async ({ structure, change }) => {
+    const fs = useTmpFS(
+      {
+        'package.json': JSON.stringify({ type: 'module' }),
+        'vitest.config.js': /* js */ `
+          import { readFileSync } from 'node:fs'
+
+          export default {
+            plugins: [
+              {
+                name: 'overrides',
+                enforce: 'pre',
+                async resolveId(id, importer, options) {
+                  const resolved = await this.resolve(id, importer, { ...options, skipSelf: true })
+                  if (resolved?.id.endsWith('/b.ts') && isEnabled()) {
+                    return resolved.id.replace('/b.ts', '/b.override.ts')
+                  }
+                },
+              },
+            ],
+            test: {
+              fsModuleCache: true,
+              fsModuleCachePath: './node_modules/.vitest-fs-cache',
+            },
+          }
+
+          function isEnabled() {
+            try {
+              return !!readFileSync(new URL('./overrides.txt', import.meta.url), 'utf-8')
+            } catch {
+              return false
+            }
+          }
+        `,
+        ...structure,
+      },
+      false,
+    )
+
+    for (const expected of [1, 2]) {
+      const { stderr, errorTree, ctx } = await runVitest({
+        root: fs.root,
+        provide: { expected } as any,
+      })
+      expect(stderr).toBe('')
+      expect(errorTree()).toEqual({ 'src/a.test.ts': { 'reads it': 'passed' } })
+      await ctx?.close()
+      if (expected === 1) {
+        change(fs)
+      }
+    }
+  })
 })
