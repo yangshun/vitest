@@ -1888,14 +1888,28 @@ export class Vitest {
 
   /** @internal */
   async report<T extends keyof Reporter>(name: T, ...args: ArgumentsType<Reporter[T]>) {
-    await Promise.all(
-      this.reporters.map((r) =>
-        r[name]?.(
-          // @ts-expect-error let me go
-          ...args,
-        ),
-      ),
-    )
+    await this._report(name, ...args)
+  }
+
+  /**
+   * Returns a promise only if a reporter does, so events of synchronous reporters don't wait.
+   * @internal
+   */
+  _report<T extends keyof Reporter>(
+    name: T,
+    ...args: ArgumentsType<Reporter[T]>
+  ): Promise<unknown> | undefined {
+    let pending: unknown[] | undefined
+    for (const reporter of this.reporters) {
+      const result: unknown = reporter[name]?.(
+        // @ts-expect-error let me go
+        ...args,
+      )
+      if (result) {
+        ;(pending ??= []).push(result)
+      }
+    }
+    return pending && Promise.all(pending)
   }
 
   /** @internal */

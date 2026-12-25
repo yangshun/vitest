@@ -18,6 +18,7 @@ import type {
   TestCase,
   TestCollection,
   TestModule,
+  TestSuite,
 } from './reporters/reported-tasks'
 import type { TestSpecification } from './test-specification'
 import type { TestRunEndReason } from './types/reporter'
@@ -138,9 +139,14 @@ export class TestRun {
     this.vitest.state.updateTasks(update)
 
     for (const [id, event, data] of events) {
-      await this.reportEvent(id, event, data).catch((error) => {
+      try {
+        const pending = this.reportEvent(id, event, data)
+        if (pending) {
+          await pending
+        }
+      } catch (error) {
         this.vitest.state.catchError(serializeValue(error), 'Unhandled Reporter Error')
-      })
+      }
     }
 
     // TODO: what is the order or reports here?
@@ -331,7 +337,11 @@ export class TestRun {
     return this.externalSourceMaps.get(file)
   }
 
-  private async reportEvent(id: string, event: TaskUpdateEvent, data: TaskEventData | undefined) {
+  private reportEvent(
+    id: string,
+    event: TaskUpdateEvent,
+    data: TaskEventData | undefined,
+  ): Promise<unknown> | undefined {
     const task = this.vitest.state.idMap.get(id)
     const entity = task && this.vitest.state.getReportedEntity(task)
 
@@ -339,17 +349,15 @@ export class TestRun {
 
     if (event === 'suite-failed-early' && entity.type === 'module') {
       // the file failed during import
-      await this.vitest.report('onTestModuleStart', entity)
-      await this.vitest.report('onTestModuleEnd', entity)
-      return
+      return this.reportFailedModule(entity)
     }
 
     if (event === 'suite-prepare' && entity.type === 'suite') {
-      return await this.vitest.report('onTestSuiteReady', entity)
+      return this.vitest._report('onTestSuiteReady', entity)
     }
 
     if (event === 'suite-prepare' && entity.type === 'module') {
-      return await this.vitest.report('onTestModuleStart', entity)
+      return this.vitest._report('onTestModuleStart', entity)
     }
 
     if (event === 'suite-finished') {
@@ -358,20 +366,7 @@ export class TestRun {
         'Entity type must be suite or module',
       )
 
-      if (entity.state() === 'skipped') {
-        // everything inside suite or a module is skipped,
-        // so we won't get any children events
-        // we need to report everything manually
-        await this.reportChildren(entity.children)
-      }
-
-      if (entity.type === 'module') {
-        await this.vitest.report('onTestModuleEnd', entity)
-      } else {
-        await this.vitest.report('onTestSuiteResult', entity)
-      }
-
-      return
+      return this.reportFinishedSuite(entity)
     }
 
     if (event === 'test-cancel' && entity.type === 'test') {
@@ -380,15 +375,15 @@ export class TestRun {
     }
 
     if (event === 'test-prepare' && entity.type === 'test') {
-      return await this.vitest.report('onTestCaseReady', entity)
+      return this.vitest._report('onTestCaseReady', entity)
     }
 
     if (event === 'test-finished' && entity.type === 'test') {
-      return await this.vitest.report('onTestCaseResult', entity)
+      return this.vitest._report('onTestCaseResult', entity)
     }
 
     if (event === 'test-shrink' && entity.type === 'test' && data?.shrink) {
-      return await this.vitest.report('onTestCaseShrink', entity, data.shrink)
+      return this.vitest._report('onTestCaseShrink', entity, data.shrink)
     }
 
     if (event.startsWith('before-hook') || event.startsWith('after-hook')) {
@@ -405,18 +400,27 @@ export class TestRun {
               entity,
             }
 
-      if (event.endsWith('-start')) {
-        await this.vitest.report('onHookStart', hook)
-      } else {
-        await this.vitest.report('onHookEnd', hook)
-      }
+      return this.vitest._report(event.endsWith('-start') ? 'onHookStart' : 'onHookEnd', hook)
+    }
+  }
 
-      // this can only happen in --merge-reports, and annotation is already resolved
-      if (event === 'test-annotation') {
-        const annotation = data?.annotation
-        assert(annotation && entity.type === 'test')
-        await this.vitest.report('onTestCaseAnnotate', entity, annotation)
-      }
+  private async reportFailedModule(testModule: TestModule) {
+    await this.vitest.report('onTestModuleStart', testModule)
+    await this.vitest.report('onTestModuleEnd', testModule)
+  }
+
+  private async reportFinishedSuite(entity: TestModule | TestSuite) {
+    if (entity.state() === 'skipped') {
+      // everything inside suite or a module is skipped,
+      // so we won't get any children events
+      // we need to report everything manually
+      await this.reportChildren(entity.children)
+    }
+
+    if (entity.type === 'module') {
+      await this.vitest.report('onTestModuleEnd', entity)
+    } else {
+      await this.vitest.report('onTestSuiteResult', entity)
     }
   }
 
