@@ -5,6 +5,7 @@ import type { RunnerRPC, RuntimeRPC } from '../../types/rpc'
 import type { ContextTestEnvironment, WorkerExecuteContext } from '../../types/worker'
 import type { Traces } from '../../utils/traces'
 import type { TestProject } from '../project'
+import type { WorkerScripts } from './scriptCache'
 import type {
   PoolOptions,
   PoolRunnerOTEL,
@@ -41,6 +42,10 @@ interface StopOptions {
    * blocking function call and it won't response to `{ type: 'stop' }` messages.
    */
   force: boolean
+  /**
+   * Store the compiled scripts for the workers that start later.
+   */
+  shareScripts?: boolean
 }
 
 const START_TIMEOUT = 60_000
@@ -104,6 +109,7 @@ export class PoolRunner {
   constructor(
     options: PoolOptions,
     public worker: PoolWorker,
+    private _scripts?: WorkerScripts,
   ) {
     this.project = options.project
     this.environment = options.environment
@@ -131,6 +137,7 @@ export class PoolRunner {
         collect: options.method === 'collect',
         cacheFs: worker.cacheFs,
         prewarming: () => this._prewarming,
+        scripts: this._scripts,
       }),
       {
         eventNames: ['onCancel'],
@@ -376,6 +383,7 @@ export class PoolRunner {
                 stopSpan.recordException(response.error as Error)
                 this.project.vitest.state.catchError(response.error, 'Teardown Error')
               }
+              this._scripts?.finishWriting(response.writtenScripts)
 
               resolve()
               this.off('message', onStop)
@@ -394,6 +402,7 @@ export class PoolRunner {
             type: 'stop',
             __vitest_worker_request__: true,
             otelCarrier: this.getOTELCarrier(),
+            writeScripts: options?.shareScripts ? this._scripts?.startWriting() : undefined,
           })
         }),
         STOP_TIMEOUT,
@@ -413,6 +422,8 @@ export class PoolRunner {
         () => this.worker.stop(),
       )
     } finally {
+      // the worker can exit before it answers
+      this._scripts?.finishWriting([])
       this._state = RunnerState.STOPPED
       this._lastTestFiles = []
       this._operationLock.resolve()

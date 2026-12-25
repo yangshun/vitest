@@ -6,6 +6,7 @@ import type { OTELCarrier } from '../../utils/traces'
 import type { StaticMockedModules } from '../environments/staticMocks'
 import type { TestProject } from '../project'
 import type { ResolveSnapshotPathHandlerContext } from '../types/config'
+import type { WorkerScripts } from './scriptCache'
 import { fileURLToPath } from 'node:url'
 import { cleanUrl } from '@vitest/utils/helpers'
 import { normalize } from 'pathe'
@@ -20,6 +21,8 @@ interface MethodsOptions {
   // do not report files
   collect?: boolean
   prewarming?: () => Promise<void> | undefined
+  /** @internal */
+  scripts?: WorkerScripts
 }
 
 // externalize verdicts served during this session, shared with fresh workers
@@ -163,6 +166,7 @@ export function createMethodsRPC(
           url: node.url,
           invalidate: false,
           moduleType: transformResult.__vitestModuleType,
+          script: methodsOptions.scripts?.request(tmp, transformResult),
         })
       }
 

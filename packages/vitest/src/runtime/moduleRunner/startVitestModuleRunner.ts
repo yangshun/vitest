@@ -14,6 +14,7 @@ import { getCachedVitestImport } from './cachedResolver'
 import { unwrapId, VitestModuleEvaluator } from './moduleEvaluator'
 import { VitestMocker } from './moduleMocker'
 import { VitestModuleRunner } from './moduleRunner'
+import { readStoredModule, SharedScript } from './scriptCache'
 import { injectQuery, removeQuery, toModuleNotFoundError } from './utils'
 
 const { readFileSync } = fs
@@ -81,12 +82,18 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
   const moduleFiles = vm ? vmModuleFiles : undefined
 
   const withModuleCode = (result: FetchCachedFileSystemResult): WarmModule => {
+    const storedModule = readStoredModule(result)
+    if (storedModule) {
+      return Object.assign(storedModule, result)
+    }
     let content = moduleFiles?.get(result.tmp)
     if (!content) {
       content = splitSourceMap(readFileSync(result.tmp, 'utf-8'))
       moduleFiles?.set(result.tmp, content)
     }
-    return { ...content, ...result }
+    const sharedScript =
+      result.script === null ? new SharedScript(result.tmp, content.code) : undefined
+    return { ...content, ...result, sharedScript }
   }
 
   // A fresh worker pays one sequential `fetch` round-trip per module in its

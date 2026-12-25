@@ -450,7 +450,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
             wrappedCode,
             options,
           ).runInContext(this.vm.context)
-        : vm.runInThisContext(wrappedCode, options)
+        : this.runInThisContext(module, code, wrappedCode, options)
 
       // top-level `this` is the global object, as in a script
       await initModule.call(this.globalObject, ...argumentsValues)
@@ -468,6 +468,20 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       // because we rely on this behaviour in coverage-v8, for example
       this.options.moduleExecutionInfo?.set(options.filename, finishModuleExecutionInfo())
     }
+  }
+
+  private runInThisContext(
+    module: Readonly<EvaluatedModuleNode>,
+    code: string,
+    wrappedCode: string,
+    options: vm.ScriptOptions,
+  ) {
+    const sharedScript = (module.meta as VitestFetchResult | undefined)?.sharedScript
+    // the names of additional arguments can be different in other workers
+    if (!sharedScript || this.compiledFunctionArgumentsNames) {
+      return vm.runInThisContext(wrappedCode, options)
+    }
+    return sharedScript.compile(code, wrappedCode, options).runInThisContext()
   }
 
   private createRequire(url: string) {

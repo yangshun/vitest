@@ -189,7 +189,8 @@ export class ModuleTransformService {
         this.tmpDirectories.add(tmpDir)
       }
 
-      const tmpFile = join(tmpDir, hash('sha1', result.id, 'hex'))
+      // workers can read the file again later, so an edited module needs a new one
+      const tmpFile = join(tmpDir, hash('sha1', `${result.id}\0${result.code}`, 'hex'))
       return this.cacheResult(result, tmpFile, transformResult).then((result) => {
         if (transformResult) {
           transformResult.__vitestTmp = tmpFile

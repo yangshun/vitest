@@ -4,7 +4,9 @@ import type { Logger } from '../logger'
 import type { StateManager } from '../state'
 import type { PoolOptions, PoolTask, WorkerResponse } from './types'
 import { setTimeout as delay } from 'node:timers/promises'
+import { join } from 'pathe'
 import { builtinViteEnvironments, PoolRunner } from './poolRunner'
+import { ScriptCache, WorkerScripts } from './scriptCache'
 import { stopWatchdog } from './watchdog'
 import { ForksPoolWorker } from './workers/forksWorker'
 import { ThreadsPoolWorker } from './workers/threadsWorker'
@@ -57,6 +59,7 @@ export class Pool {
   // spawned for the next tasks in the queue, or for the next rerun in watch mode
   private spares: SpareRunner[] = []
   private exitPromises: Promise<void>[] = []
+  private scriptCache = new ScriptCache()
   private _isCancelling: boolean = false
   private _isClosed: boolean = false
 
@@ -207,7 +210,7 @@ export class Pool {
         )
 
         const stopped = runner
-          .stop({ force: resolver.isRejected })
+          .stop({ force: resolver.isRejected, shareScripts: this.hasManyQueuedTasks(task) })
           .finally(() => clearTimeout(id))
           .catch((error) =>
             this.logger.error(
@@ -233,6 +236,12 @@ export class Pool {
     }
 
     return this.schedule()
+  }
+
+  // the next workers start before this one stores its scripts, so they cannot use them
+  private hasManyQueuedTasks({ project }: PoolTask): boolean {
+    let count = 0
+    return this.queue.some(({ task }) => task.project === project && ++count > this.maxWorkers)
   }
 
   async cancel(): Promise<void> {
@@ -416,13 +425,13 @@ export class Pool {
 
     switch (task.worker) {
       case 'forks':
-        return new PoolRunner(options, new ForksPoolWorker(options))
+        return new PoolRunner(options, new ForksPoolWorker(options), this.createScripts(task))
 
       case 'vmForks':
         return new PoolRunner(options, new VmForksPoolWorker(options))
 
       case 'threads':
-        return new PoolRunner(options, new ThreadsPoolWorker(options))
+        return new PoolRunner(options, new ThreadsPoolWorker(options), this.createScripts(task))
 
       case 'vmThreads':
         return new PoolRunner(options, new VmThreadsPoolWorker(options))
@@ -444,6 +453,14 @@ export class Pool {
     if (index !== -1) {
       this.activeTasks.splice(index, 1)
     }
+  }
+
+  private createScripts({ isolate, env, project }: PoolTask): WorkerScripts | undefined {
+    // V8 coverage is less precise for scripts from the code cache
+    if (!isolate || env.NODE_DISABLE_COMPILE_CACHE || env.NODE_V8_COVERAGE) {
+      return undefined
+    }
+    return new WorkerScripts(this.scriptCache, join(project.tmpDir, 'scripts'))
   }
 
   private getConcurrencyId() {

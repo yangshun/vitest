@@ -1,5 +1,6 @@
 import type { Context, Span } from '@opentelemetry/api'
 import type { JsdomCacheRequest } from '../../integrations/env/jsdomCache'
+import type { WriteScriptsRequest, WrittenScript } from '../../types/scripts'
 import type {
   ContextTestEnvironment,
   WorkerExecuteContext,
@@ -100,6 +101,8 @@ export type WorkerRequest = { __vitest_worker_request__: true } & (
   | {
       type: 'stop'
       otelCarrier?: OTELCarrier
+      /** @internal */
+      writeScripts?: WriteScriptsRequest
     }
   | {
       type: 'run'
@@ -116,7 +119,12 @@ export type WorkerRequest = { __vitest_worker_request__: true } & (
 
 export type WorkerResponse = { __vitest_worker_response__: true } & (
   | { type: 'started'; error?: unknown }
-  | { type: 'stopped'; error?: unknown }
+  | {
+      type: 'stopped'
+      error?: unknown
+      /** @internal */
+      writtenScripts?: (WrittenScript | null)[]
+    }
   | {
       type: 'testfileFinished'
       usedMemory?: number

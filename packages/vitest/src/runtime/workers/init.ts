@@ -12,6 +12,7 @@ import { writeJsdomCache } from '../../integrations/env/jsdomCache'
 import { preloadEnvironment } from '../../integrations/env/preload'
 import { Traces } from '../../utils/traces'
 import * as listeners from '../listeners'
+import { writeScripts } from '../moduleRunner/scriptCache'
 import { createRuntimeRpc } from '../rpc'
 import * as entrypoint from '../worker'
 
@@ -339,6 +340,7 @@ export function init(worker: Options): void {
           try {
             Module.flushCompileCache?.()
           } catch {}
+          return message.writeScripts && writeScripts(message.writeScripts)
         }
 
         try {
@@ -353,17 +355,22 @@ export function init(worker: Options): void {
           await traces.finish()
           await writeJsdomCache()
 
-          persistCompileCache()
+          const writtenScripts = persistCompileCache()
 
           await flushStdio()
 
-          send({ type: 'stopped', error, __vitest_worker_response__ })
+          send({ type: 'stopped', error, writtenScripts, __vitest_worker_response__ })
         } catch (error) {
-          persistCompileCache()
+          const writtenScripts = persistCompileCache()
 
           await flushStdio()
 
-          send({ type: 'stopped', error: serializeError(error), __vitest_worker_response__ })
+          send({
+            type: 'stopped',
+            error: serializeError(error),
+            writtenScripts,
+            __vitest_worker_response__,
+          })
         }
 
         worker.teardown?.()

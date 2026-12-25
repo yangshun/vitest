@@ -11,6 +11,7 @@ import type { ExternalModulesExecutor } from '../external-executor'
 import type { ModuleExecutionInfo } from './moduleDebug'
 import type { VitestModuleEvaluator } from './moduleEvaluator'
 import type { VitestTransportOptions } from './moduleTransport'
+import type { SharedScript } from './scriptCache'
 import type { TestModuleRunner } from './testModuleRunner'
 import { cleanUrl } from '@vitest/utils/helpers'
 import { dirname, resolve } from 'pathe'
@@ -458,7 +459,7 @@ export interface VitestModuleRunnerOptions {
   readWarmModule?: (url: string) => WarmModule | undefined
 }
 
-export type WarmModule = FetchCachedFileSystemResult & { code: string }
+export type WarmModule = FetchCachedFileSystemResult & { code: string; sharedScript?: SharedScript }
 
 export interface VitestVmOptions {
   context: vm.Context
