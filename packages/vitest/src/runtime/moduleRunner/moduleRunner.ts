@@ -167,7 +167,7 @@ export class VitestModuleRunner extends viteModuleRunner.ModuleRunner implements
    */
   private async cachedModule(url: string, importer?: string): Promise<EvaluatedModuleNode> {
     const module = this.evaluatedModules.getModuleByUrl(url)
-    if (module?.meta && this.isReusableModule(url)) {
+    if (module?.meta && !('mockedModule' in module.meta) && this.isReusableModule(url)) {
       return module
     }
     // @ts-expect-error "cachedModule" is private
