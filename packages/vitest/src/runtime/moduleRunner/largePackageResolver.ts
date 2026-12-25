@@ -21,7 +21,8 @@ const PACKAGE_RE = /^[@\w][\w./@-]*$/
 // `file://`, `file:///usr`, `file:///C:` or `file://server/share`
 const ROOT_DIRECTORY_RE = /^file:\/\/[^/]*(?:\/[^/]*)?$/
 // everything that can run code or register hooks before the worker starts, or restrict file access
-const PRELOAD_RE = /(?:^|[\s"])-r|require|import(?!-meta-resolve)|loader|config-file|permission/
+const PRELOAD_RE =
+  /(?:^|[\s"])-r|require|import(?!-meta-resolve)|loader|config-file|module-mocks|permission/
 
 interface ResolvedDirectory {
   /** The url without symlinks */
@@ -173,7 +174,7 @@ function isFileImport(
   return (
     typeof parentURL === 'string' &&
     parentURL.startsWith('file:') &&
-    // a Set before Node.js v22.18 and v24.5
+    // `require` has a Set before Node.js v22.19 and v24.5
     [...(conditions ?? [])].includes('import') &&
     !Object.keys(importAttributes ?? {}).length
   )
