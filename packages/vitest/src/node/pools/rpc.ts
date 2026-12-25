@@ -119,7 +119,8 @@ export function createMethodsRPC(
       // modules one by one, so serve it once the whole graph is ready
       await methodsOptions.prewarming?.()
 
-      const warm: Record<string, FetchResult | FetchCachedFileSystemResult> = Object.create(null)
+      // lists, because V8 deserializes an object with hundreds of keys slowly
+      const modules: FetchCachedFileSystemResult[] = []
 
       // walk the import graphs of the requested files instead of dumping the
       // whole module graph — in large (watch) sessions the graph accumulates
@@ -154,7 +155,7 @@ export function createMethodsRPC(
         if (typeof tmp !== 'string') {
           continue
         }
-        const entry: FetchCachedFileSystemResult = {
+        modules.push({
           cached: true,
           file: node.file,
           id: node.id,
@@ -162,21 +163,10 @@ export function createMethodsRPC(
           url: node.url,
           invalidate: false,
           moduleType: transformResult.__vitestModuleType,
-        }
-        warm[node.url] = entry
-        if (node.id !== node.url) {
-          warm[node.id] = entry
-        }
+        })
       }
 
-      const externals = warmExternals.get(environment)
-      if (externals) {
-        for (const url in externals) {
-          warm[url] ??= externals[url]
-        }
-      }
-
-      return warm
+      return { modules, externals: Object.entries(warmExternals.get(environment) ?? {}) }
     },
     async prewarmModuleGraph(environmentName, files) {
       const environment = getEnvironment(environmentName)

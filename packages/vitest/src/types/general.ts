@@ -89,6 +89,11 @@ export interface FetchCachedFileSystemResult {
   moduleType?: ModuleType
 }
 
+export interface WarmModules {
+  modules: FetchCachedFileSystemResult[]
+  externals: [url: string, result: FetchResult][]
+}
+
 // These need to be compatible with Tinyrainbow's bg-colors, and CSS's background-color
 export type LabelColor =
   | 'black'

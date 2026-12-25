@@ -1,5 +1,5 @@
 import type { SnapshotResult } from '@vitest/snapshot'
-import type { FetchFunctionOptions, FetchResult } from 'vite/module-runner'
+import type { FetchFunctionOptions } from 'vite/module-runner'
 import type {
   BaselineData,
   CancelReason,
@@ -17,6 +17,7 @@ import type {
   ResolveFunctionResult,
   UserConsoleLog,
   VitestFetchResult,
+  WarmModules,
 } from './general'
 
 export interface RuntimeRPC {
@@ -37,10 +38,7 @@ export interface RuntimeRPC {
    * has already processed, so a fresh worker can load them from disk without
    * paying a `fetch` round-trip per module.
    */
-  fetchWarmModules: (
-    environment: string,
-    files: string[],
-  ) => Promise<Record<string, FetchResult | FetchCachedFileSystemResult>>
+  fetchWarmModules: (environment: string, files: string[]) => Promise<WarmModules>
   /**
    * Transforms the import graphs of the given test files ahead of the
    * worker's own fetches. Fired by vm pool workers before their environment

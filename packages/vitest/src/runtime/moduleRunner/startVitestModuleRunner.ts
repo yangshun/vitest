@@ -97,7 +97,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
   // for the runner's lifetime is safe because a worker doesn't outlive a run,
   // and the scheduled rerun picks up a file edited during a run.
   let warmModules:
-    | Promise<Record<string, FetchResult | FetchCachedFileSystemResult> | null>
+    | Promise<Map<string, FetchResult | FetchCachedFileSystemResult> | null>
     | undefined
 
   function fetchWarmModules() {
@@ -106,6 +106,14 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
         environment(),
         state().ctx.files.map((file) => file.filepath),
       )
+      .then(({ modules, externals }) => {
+        const warm = new Map<string, FetchResult | FetchCachedFileSystemResult>(externals)
+        for (const module of modules) {
+          warm.set(module.url, module)
+          warm.set(module.id, module)
+        }
+        return warm
+      })
       // if the snapshot cannot be fetched, fall back to per-module fetches
       .catch(() => null)
     return warmModules
@@ -238,15 +246,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
           // actually covers the file's transitive dependencies
           if (importer != null) {
             const warm = await trackFetchTime(fetchWarmModules())
-            // the null prototype is not preserved by the IPC serialization, so
-            // ids like "constructor" must not fall through to Object.prototype
-            const warmResult =
-              warm &&
-              (Object.hasOwn(warm, id)
-                ? warm[id]
-                : Object.hasOwn(warm, rawId)
-                  ? warm[rawId]
-                  : undefined)
+            const warmResult = warm?.get(id) ?? warm?.get(rawId)
             if (warmResult) {
               if ('tmp' in warmResult) {
                 try {
