@@ -26,6 +26,7 @@ import type { CoverageProvider, ResolvedCoverageOptions } from './types/coverage
 import type { Reporter } from './types/reporter'
 import type { TestRunResult } from './types/tests'
 import type { VCSProvider } from './vcs/vcs'
+import { rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import os, { tmpdir } from 'node:os'
 import { SnapshotManager } from '@vitest/snapshot/manager'
@@ -1837,6 +1838,20 @@ export class Vitest {
     try {
       await rm(tmpDir, { recursive: true, force: true })
     } catch {}
+  }
+
+  /**
+   * An interrupted process exits without `close`.
+   * @internal
+   */
+  _clearTmpDirsOnExit(): void {
+    for (const tmpDir of [this._tmpDir, ...this.projects.map((project) => project.tmpDir)]) {
+      if (tmpDir) {
+        try {
+          rmSync(tmpDir, { recursive: true, force: true })
+        } catch {}
+      }
+    }
   }
 
   /**

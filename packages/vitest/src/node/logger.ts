@@ -401,6 +401,7 @@ export class Logger {
 
     const onExit = (signal?: string | number, exitCode?: number) => {
       cleanup()
+      this.ctx._clearTmpDirsOnExit()
 
       // Interrupted signals don't set exit code automatically.
       // Use same exit code as node: https://nodejs.org/api/process.html#signal-events
