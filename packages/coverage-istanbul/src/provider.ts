@@ -130,21 +130,24 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
       this.instrumenter.lastFileCoverage(),
     )
     const uncoveredKey = getUncoveredKey(id)
+    this.transformedModuleIds.add(id)
 
     if (uncoveredKey) {
       this.uncoveredFileCoverages.set(uncoveredKey, {
         coverage: this.instrumenter.lastFileCoverage(),
         inputSourceMap: sourceMap as InputSourceMap,
       })
-    } else {
-      this.setModuleCacheData(pluginCtx.environment, id, {
-        inputSourceMap: sourceMap as InputSourceMap,
-        fileCoverage,
-      })
+
+      // The code is never run, other plugins don't need to process the coverage counters
+      return
     }
 
+    this.setModuleCacheData(pluginCtx.environment, id, {
+      inputSourceMap: sourceMap as InputSourceMap,
+      fileCoverage,
+    })
+
     const map = this.instrumenter.lastSourceMap() as any
-    this.transformedModuleIds.add(id)
 
     return { code, map }
   }
