@@ -420,6 +420,34 @@ function getNonIndexEntries(typedArray: TypedArray): Array<[string, unknown]> {
     .map((key) => [key, Reflect.get(typedArray, key)])
 }
 
+// Equal collections usually have the same order, so the search for each value
+// starts after the previous match.
+function everyHasMatch<T>(
+  a: Iterable<T>,
+  b: Iterable<T>,
+  hasDirectMatch: (aValue: T) => boolean,
+  isMatch: (aValue: T, bValue: T) => boolean,
+): boolean {
+  let bValues: T[] | undefined
+  let start = 0
+  for (const aValue of a) {
+    if (!hasDirectMatch(aValue)) {
+      bValues ??= Array.from(b)
+      const { length } = bValues
+      let offset = 0
+      while (offset < length && isMatch(aValue, bValues[(start + offset) % length]) !== true) {
+        offset++
+      }
+      if (offset === length) {
+        return false
+      }
+      start += offset
+    }
+    start++
+  }
+  return true
+}
+
 export function iterableEquality(
   a: any,
   b: any,
@@ -468,51 +496,25 @@ export function iterableEquality(
     if (a.size !== b.size) {
       return false
     } else if (isA('Set', a) || isImmutableUnorderedSet(a)) {
-      let allFound = true
-      for (const aValue of a) {
-        if (!b.has(aValue)) {
-          let has = false
-          for (const bValue of b) {
-            const isEqual = equals(aValue, bValue, filteredCustomTesters)
-            if (isEqual === true) {
-              has = true
-            }
-          }
-
-          if (has === false) {
-            allFound = false
-            break
-          }
-        }
-      }
+      const allFound = everyHasMatch(
+        a,
+        b,
+        (aValue) => b.has(aValue),
+        (aValue, bValue) => equals(aValue, bValue, filteredCustomTesters),
+      )
       // Remove the first value from the stack of traversed values.
       aStack.pop()
       bStack.pop()
       return allFound
     } else if (isA('Map', a) || isImmutableUnorderedKeyed(a)) {
-      let allFound = true
-      for (const aEntry of a) {
-        if (!b.has(aEntry[0]) || !equals(aEntry[1], b.get(aEntry[0]), filteredCustomTesters)) {
-          let has = false
-          for (const bEntry of b) {
-            const matchedKey = equals(aEntry[0], bEntry[0], filteredCustomTesters)
-
-            let matchedValue = false
-            if (matchedKey === true) {
-              matchedValue = equals(aEntry[1], bEntry[1], filteredCustomTesters)
-            }
-
-            if (matchedValue === true) {
-              has = true
-            }
-          }
-
-          if (has === false) {
-            allFound = false
-            break
-          }
-        }
-      }
+      const allFound = everyHasMatch<[unknown, unknown]>(
+        a,
+        b,
+        ([key, value]) => b.has(key) && equals(value, b.get(key), filteredCustomTesters),
+        (aEntry, bEntry) =>
+          equals(aEntry[0], bEntry[0], filteredCustomTesters) === true &&
+          equals(aEntry[1], bEntry[1], filteredCustomTesters),
+      )
       // Remove the first value from the stack of traversed values.
       aStack.pop()
       bStack.pop()

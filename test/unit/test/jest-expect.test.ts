@@ -1614,6 +1614,46 @@ it('toMatchObject', () => {
   expect(new Map()).toMatchObject({})
 })
 
+it('Set/Map equality does not depend on the order', () => {
+  const values = [{ id: 1 }, 'a', { id: 2 }, { id: 3 }]
+  const reversed = structuredClone(values).reverse()
+  expect(new Set(values)).toEqual(new Set(reversed))
+  expect(new Set(values)).not.toEqual(new Set([{ id: 1 }, 'a', { id: 2 }, { id: 4 }]))
+
+  const toEntries = (keys: unknown[]) => keys.map((key) => [key, { key }] as const)
+  expect(new Map(toEntries(values))).toEqual(new Map(toEntries(reversed)))
+  expect(new Map([[{ id: 1 }, 'a']])).not.toEqual(new Map([[{ id: 1 }, 'b']]))
+  expect(new Map([[{ id: 1 }, 'a']])).not.toEqual(new Map([[{ id: 2 }, 'a']]))
+})
+
+it('Set/Map equality reads each value once when the order is the same', () => {
+  let reads = 0
+  const createValues = () =>
+    Array.from({ length: 100 }, (_, id) => ({
+      get id() {
+        reads++
+        return id
+      },
+    }))
+  const countReads = (isEqual: () => void) => {
+    reads = 0
+    isEqual()
+    return reads
+  }
+  const single = countReads(() => expect(createValues()).toEqual(createValues()))
+
+  expect(countReads(() => expect(new Set(createValues())).toEqual(new Set(createValues())))).toBe(
+    single,
+  )
+  expect(
+    countReads(() =>
+      expect(new Map(createValues().map((value) => [value, 1]))).toEqual(
+        new Map(createValues().map((value) => [value, 1])),
+      ),
+    ),
+  ).toBe(single)
+})
+
 it('proxy equality', () => {
   // { intercepted: 'original', passthrough: 'original' } => { intercepted: 'proxied', passthrough: 'original' }
   const proxyActual = new Proxy(
