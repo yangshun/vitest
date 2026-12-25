@@ -439,6 +439,12 @@ export function withFixtures(fn: Function, options?: WithFixturesOptions) {
     }
     const cachedFixtures = contextHasFixturesCache.get(context)!
 
+    // after a timeout, the fixtures can still open while the contexts are already cleaned up
+    if (pendingFixtures.some((fixture) => fixture.scope !== 'test')) {
+      fixtures.getWorkerContext()
+      fixtures.getFileContext(suite.file)
+    }
+
     for (const fixture of pendingFixtures) {
       if (fixture.scope === 'test') {
         // fixture could be already initialized during "before" hook
