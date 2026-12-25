@@ -18,13 +18,15 @@ test('each case of a parameterized test has the location and the timeout error o
       'custom.test.ts': `
         import { TestRunner } from 'vitest'
 
+        const hang = () => new Promise(() => {})
+
         const custom = TestRunner.createTaskCollector(function (name, fn) {
           TestRunner.getCurrentSuite().task(name + ' first', { ...this, handler: fn })
           TestRunner.getCurrentSuite().task(name + ' second', { ...this, handler: fn })
         })
 
-        custom.each([1, 2])('custom %i', () => {})
-        custom.extend({ fixture: 1 }).each([1, 2])('extended custom %i', () => {})
+        custom.each([1, 2])('custom %i', hang)
+        custom.extend({ fixture: 1 }).each([1, 2])('extended custom %i', hang)
       `,
     },
     { includeTaskLocation: true, testTimeout: 10 },
@@ -49,14 +51,14 @@ test('each case of a parameterized test has the location and the timeout error o
       "single: 9:9, timeout at 9:9",
       "each after single 1: 10:26, timeout at 10:26",
       "each after single 2: 10:26, timeout at 10:26",
-      "custom 1 first: 5:40, timeout at undefined:undefined",
-      "custom 1 second: 6:40, timeout at undefined:undefined",
-      "custom 2 first: 5:40, timeout at undefined:undefined",
-      "custom 2 second: 6:40, timeout at undefined:undefined",
-      "extended custom 1 first: 5:40, timeout at undefined:undefined",
-      "extended custom 1 second: 6:40, timeout at undefined:undefined",
-      "extended custom 2 first: 5:40, timeout at undefined:undefined",
-      "extended custom 2 second: 6:40, timeout at undefined:undefined",
+      "custom 1 first: 7:40, timeout at 7:40",
+      "custom 1 second: 8:40, timeout at 8:40",
+      "custom 2 first: 7:40, timeout at 7:40",
+      "custom 2 second: 8:40, timeout at 8:40",
+      "extended custom 1 first: 7:40, timeout at 7:40",
+      "extended custom 1 second: 8:40, timeout at 8:40",
+      "extended custom 2 first: 7:40, timeout at 7:40",
+      "extended custom 2 second: 8:40, timeout at 8:40",
     ]
   `)
 })
