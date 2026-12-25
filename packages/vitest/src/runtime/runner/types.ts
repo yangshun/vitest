@@ -1,4 +1,4 @@
-import type { ExpectStatic } from '@vitest/expect'
+import type { ExpectStatic, MatcherState } from '@vitest/expect'
 import type { Awaitable, TestError } from '@vitest/utils'
 import type { RandomSource } from '@vitest/utils/random-source'
 import type { RandomTapeMismatch } from '@vitest/utils/random-tape'
@@ -1615,6 +1615,8 @@ export interface TestContext {
    * @internal
    */
   _local: boolean
+  /** @internal */
+  _expectState: MatcherState
 }
 
 export type OnTestFailedHandler = (context: TestContext) => Awaitable<void>
