@@ -61,6 +61,12 @@ export class TestFixtures {
     })
   }
 
+  static hasWorkerCleanups(): boolean {
+    return TestFixtures.getContexts(TestFixtures._workerContextSuite).some(
+      (context) => getFixtureCleanupCount(context) > 0,
+    )
+  }
+
   static getFileContexts(file: File): Record<string, any>[] {
     return TestFixtures.getContexts(file)
   }

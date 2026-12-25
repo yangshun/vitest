@@ -96,7 +96,7 @@ export interface WorkerGlobalState {
   dependencies?: Set<string>
   getterTracker?: GetterTracker
   onCancel: (listener: (reason: CancelReason) => unknown) => () => void
-  onCleanup: (listener: () => unknown) => void
+  onCleanup: (listener: () => unknown, isNeeded?: () => boolean) => void
   providedContext: Record<string, any>
   durations: {
     environment: number

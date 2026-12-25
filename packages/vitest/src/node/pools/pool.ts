@@ -3,7 +3,8 @@ import type { ContextTestEnvironment } from '../../types/worker'
 import type { Logger } from '../logger'
 import type { StateManager } from '../state'
 import type { PoolOptions, PoolTask, WorkerResponse } from './types'
-import { PoolRunner } from './poolRunner'
+import { setTimeout as delay } from 'node:timers/promises'
+import { builtinViteEnvironments, PoolRunner } from './poolRunner'
 import { stopWatchdog } from './watchdog'
 import { ForksPoolWorker } from './workers/forksWorker'
 import { ThreadsPoolWorker } from './workers/threadsWorker'
@@ -13,6 +14,8 @@ import { VmThreadsPoolWorker } from './workers/vmThreadsWorker'
 
 const WORKER_START_TIMEOUT = 90_000
 const MAX_SPARE_RUNNERS = 2
+// about the time that a new worker needs to start
+const MAX_CLEANUP_DELAY = 100
 
 // options that run user code or open a port as soon as the worker spawns
 const PRELOAD_OPTIONS_RE =
@@ -97,6 +100,7 @@ export class Pool {
 
     try {
       let isMemoryLimitReached = false
+      let hasOpenResources = !(task.context.environment.name in builtinViteEnvironments)
       const runner = this.takeSpareRunner(task, method) ?? this.getPoolRunner(task, method)
 
       // `setMaxWorkers` can replace the map for the next group before this id is freed
@@ -122,6 +126,7 @@ export class Pool {
           if (task.memoryLimit && message.usedMemory) {
             isMemoryLimitReached = message.usedMemory >= task.memoryLimit
           }
+          hasOpenResources ||= !!message.hasOpenResources
           if (message.error) {
             this.options.state.catchError(message.error, 'Test Run Error')
           }
@@ -179,17 +184,13 @@ export class Pool {
         .catch((error) => span?.recordException(error))
         .finally(() => span?.end())
 
-      const index = this.activeTasks.indexOf(activeTask)
-      if (index !== -1) {
-        this.activeTasks.splice(index, 1)
-      }
-
       if (
         !task.isolate &&
         runner.isStarted &&
         !isMemoryLimitReached &&
         this.moveReusableTaskToFront(runner)
       ) {
+        this.removeActiveTask(activeTask)
         this.sharedRunners.push(runner)
         return this.schedule()
       }
@@ -205,19 +206,24 @@ export class Pool {
           this.options.teardownTimeout,
         )
 
-        this.exitPromises.push(
-          runner
-            .stop({ force: resolver.isRejected })
-            .finally(() => clearTimeout(id))
-            .catch((error) =>
-              this.logger.error(
-                `[vitest-pool]: Failed to terminate ${task.worker} worker for test files ${formatFiles(task)}.`,
-                error,
-              ),
+        const stopped = runner
+          .stop({ force: resolver.isRejected })
+          .finally(() => clearTimeout(id))
+          .catch((error) =>
+            this.logger.error(
+              `[vitest-pool]: Failed to terminate ${task.worker} worker for test files ${formatFiles(task)}.`,
+              error,
             ),
-        )
+          )
+        this.exitPromises.push(stopped)
+
+        // the next file can need the same port or folder, and its worker is ready
+        if (hasOpenResources && this.spares.length) {
+          await Promise.race([stopped, delay(MAX_CLEANUP_DELAY, undefined, { ref: false })])
+        }
       }
 
+      this.removeActiveTask(activeTask)
       workerIds.set(poolId, true)
     }
 
@@ -430,6 +436,13 @@ export class Pool {
     }
 
     throw new Error(`Runner ${task.worker} is not supported. Test files: ${formatFiles(task)}.`)
+  }
+
+  private removeActiveTask(task: ActiveTask): void {
+    const index = this.activeTasks.indexOf(task)
+    if (index !== -1) {
+      this.activeTasks.splice(index, 1)
+    }
   }
 
   private getConcurrencyId() {

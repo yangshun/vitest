@@ -75,7 +75,7 @@ export class TestRunner implements VitestTestRunner {
     this.workerState.getCurrentAttempt = getCurrentAttempt
     // vm pools downgrade worker-scoped fixtures to file scope
     if (this.pool !== 'vmThreads' && this.pool !== 'vmForks') {
-      this.workerState.onCleanup(TestFixtures.cleanupWorkerContexts)
+      this.workerState.onCleanup(TestFixtures.cleanupWorkerContexts, TestFixtures.hasWorkerCleanups)
     }
   }
 

@@ -198,3 +198,122 @@ test.for(['forks', 'threads'] as const)(
     `)
   },
 )
+
+test.for(['forks', 'threads'] as const)(
+  'a test file starts after the environment of the previous one is torn down in %s',
+  { retry: 2 },
+  async (pool) => {
+    const { stderr, testTree } = await runInlineTests(
+      {
+        'environment.js': `
+          import { rmSync, writeFileSync } from 'node:fs'
+          import { setTimeout } from 'node:timers/promises'
+
+          const lock = new URL('./lock', import.meta.url)
+
+          export default {
+            name: 'locked',
+            viteEnvironment: 'ssr',
+            setup() {
+              writeFileSync(lock, '', { flag: 'wx' })
+              return {
+                async teardown() {
+                  await setTimeout(40)
+                  rmSync(lock)
+                },
+              }
+            },
+          }
+        `,
+        '1.test.js': idsTest,
+        '2.test.js': idsTest,
+        '3.test.js': idsTest,
+        '4.test.js': idsTest,
+      },
+      { pool, environment: './environment.js', fileParallelism: false },
+    )
+
+    expect(stderr).toBe('')
+    expect(testTree()).toMatchInlineSnapshot(`
+      {
+        "1.test.js": {
+          "ids": "passed",
+        },
+        "2.test.js": {
+          "ids": "passed",
+        },
+        "3.test.js": {
+          "ids": "passed",
+        },
+        "4.test.js": {
+          "ids": "passed",
+        },
+      }
+    `)
+  },
+)
+
+test.for(['forks', 'threads'] as const)(
+  'a test file starts after the worker fixtures of the previous one are cleaned up in %s',
+  { retry: 2 },
+  async (pool) => {
+    const { stderr, testTree } = await runInlineTests(
+      {
+        'fixture.js': `
+          import { rmSync, writeFileSync } from 'node:fs'
+          import { setTimeout } from 'node:timers/promises'
+          import { test as base } from 'vitest'
+
+          export const lock = new URL('./lock', import.meta.url)
+
+          export const test = base.extend({
+            lock: [
+              async ({}, use) => {
+                writeFileSync(lock, '')
+                await use(lock)
+                await setTimeout(40)
+                rmSync(lock)
+              },
+              { scope: 'worker', auto: true },
+            ],
+          })
+        `,
+        ...Object.fromEntries(
+          [1, 2, 3, 4].map((index) => [
+            `${index}.test.js`,
+            `
+              import { existsSync } from 'node:fs'
+              import { expect } from 'vitest'
+              import { lock, test } from './fixture.js'
+
+              const isLocked = existsSync(lock)
+
+              test('the lock is free', () => {
+                expect(isLocked).toBe(false)
+              })
+            `,
+          ]),
+        ),
+      },
+      { pool, fileParallelism: false },
+    )
+
+    expect(stderr).toBe('')
+    expect(testTree()).toMatchInlineSnapshot(`
+      {
+        "1.test.js": {
+          "the lock is free": "passed",
+        },
+        "2.test.js": {
+          "the lock is free": "passed",
+        },
+        "3.test.js": {
+          "the lock is free": "passed",
+        },
+        "4.test.js": {
+          "the lock is free": "passed",
+        },
+      }
+    `)
+  },
+)

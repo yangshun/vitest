@@ -110,5 +110,10 @@ export type WorkerRequest = { __vitest_worker_request__: true } & (
 export type WorkerResponse = { __vitest_worker_response__: true } & (
   | { type: 'started'; error?: unknown }
   | { type: 'stopped'; error?: unknown }
-  | { type: 'testfileFinished'; usedMemory?: number; error?: unknown }
+  | {
+      type: 'testfileFinished'
+      usedMemory?: number
+      hasOpenResources?: boolean
+      error?: unknown
+    }
 )

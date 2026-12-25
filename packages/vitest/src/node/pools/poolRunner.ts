@@ -47,7 +47,7 @@ const START_TIMEOUT = 60_000
 const STOP_TIMEOUT = 60_000
 
 // the Vite environments of the builtin test environments, custom ones are only known in the worker
-const builtinViteEnvironments: Record<string, string> = {
+export const builtinViteEnvironments: Record<string, string> = {
   node: 'ssr',
   'edge-runtime': 'ssr',
   jsdom: 'client',

@@ -48,6 +48,7 @@ interface Options extends VitestWorker {
 
 const __vitest_worker_response__ = true
 const memoryUsage = process.memoryUsage.bind(process)
+const getActiveResources = process.getActiveResourcesInfo?.bind(process)
 let reportMemory = false
 let memoryLimit: number | null = null
 // The previous file's GC left at most half of memoryLimit free.
@@ -113,6 +114,11 @@ function flushStdio(): Promise<unknown> {
       }
     })
   return Promise.all(streams.map((stream) => flush(stream)))
+}
+
+// the next test file can need the same port, database or folder
+function hasOpenResources(): boolean {
+  return listeners.needsCleanup() || !!getActiveResources?.().includes('TCPServerWrap')
 }
 
 let traces!: Traces
@@ -244,6 +250,7 @@ export function init(worker: Options): void {
             __vitest_worker_response__,
             error,
             usedMemory: await getUsedMemory(),
+            hasOpenResources: hasOpenResources(),
           })
         } finally {
           runPromise = undefined
