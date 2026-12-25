@@ -21,7 +21,7 @@ import { Pool } from './pools/pool'
 
 const suppressWarningsPath = resolve(rootDir, './suppress-warnings.cjs')
 
-const COMPILE_CACHE_MIN_FILES_RATIO = 10
+const COMPILE_CACHE_MIN_FILES_RATIO = 4
 
 type RunWithFiles = (files: TestSpecification[], invalidates?: string[]) => Promise<void>
 
@@ -78,7 +78,7 @@ export function createPool(ctx: Vitest): ProcessPool {
 
     const projectEnvs = new WeakMap<TestProject, Partial<NodeJS.ProcessEnv>>()
     const projectExecArgvs = new WeakMap<TestProject, string[]>()
-    const forksFiles = countForksFiles(specs)
+    const compileCacheFiles = countCompileCacheFiles(specs)
 
     for (const group of groups) {
       if (!group) {
@@ -127,17 +127,17 @@ export function createPool(ctx: Vitest): ProcessPool {
 
           // Node reads the variable when the worker starts, so the cache also covers
           // Vitest itself, and the worker removes it. The first workers only write
-          // the cache, so it pays off only with many more test files than parallel
-          // workers. On macOS and Windows, the file operations for one cache file
+          // the cache, so it pays off only with several times more test files than
+          // parallel workers. On macOS and Windows, the file operations for one cache file
           // per module cost more than the cache saves.
           const compileCacheDir = join(project.tmpDir, 'compile-cache')
           if (
             process.platform === 'linux' &&
-            getFilePoolName(project) === 'forks' &&
+            supportsCompileCache(getFilePoolName(project)) &&
             project.config.isolate &&
             !env.NODE_COMPILE_CACHE &&
             !env.NODE_DISABLE_COMPILE_CACHE &&
-            ((forksFiles.get(project) ?? 0) >=
+            ((compileCacheFiles.get(project) ?? 0) >=
               COMPILE_CACHE_MIN_FILES_RATIO * project.config.maxWorkers ||
               existsSync(compileCacheDir))
           ) {
@@ -335,10 +335,14 @@ function getMemoryLimit(config: ResolvedConfig, pool: string) {
   return null
 }
 
-function countForksFiles(specs: TestSpecification[]) {
+function supportsCompileCache(pool: string) {
+  return pool === 'forks' || pool === 'threads'
+}
+
+function countCompileCacheFiles(specs: TestSpecification[]) {
   const counts = new Map<TestProject, number>()
   for (const spec of specs) {
-    if (spec.pool === 'forks') {
+    if (supportsCompileCache(spec.pool)) {
       counts.set(spec.project, (counts.get(spec.project) ?? 0) + 1)
     }
   }

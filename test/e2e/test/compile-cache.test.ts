@@ -120,23 +120,28 @@ async function rerunFirstProbe(result: Awaited<ReturnType<typeof runInlineTests>
 }
 
 // the shared cache is used only on Linux
-const cacheWithTenFiles = process.platform === 'linux' ? 'cache on' : 'cache off'
+const cacheWithManyFiles = process.platform === 'linux' ? 'cache on' : 'cache off'
 
 test.for([
-  [10, `${cacheWithTenFiles}, variables 0`],
-  [9, 'cache off, variables 0'],
-] as const)('%i test files with maxWorkers 1 in watch mode: %s', async ([count, expected]) => {
-  const result = await runInlineTests(probeFiles(count), {
-    pool: 'forks',
-    maxWorkers: 1,
-    watch: true,
-  })
+  ['forks', 4, `${cacheWithManyFiles}, variables 0`],
+  ['forks', 3, 'cache off, variables 0'],
+  ['threads', 4, `${cacheWithManyFiles}, variables 0`],
+  ['threads', 3, 'cache off, variables 0'],
+] as const)(
+  '%s: %i test files with maxWorkers 1 in watch mode: %s',
+  async ([pool, count, expected]) => {
+    const result = await runInlineTests(probeFiles(count), {
+      pool,
+      maxWorkers: 1,
+      watch: true,
+    })
 
-  expect(result.stderr).toBe('')
-  expect(probeResults(result.results)).toEqual([expected])
-  // a rerun of one file uses the cache only if the previous run created it
-  expect(await rerunFirstProbe(result)).toEqual([expected])
-})
+    expect(result.stderr).toBe('')
+    expect(probeResults(result.results)).toEqual([expected])
+    // a rerun of one file uses the cache only if the previous run created it
+    expect(await rerunFirstProbe(result)).toEqual([expected])
+  },
+)
 
 test('type checking in the same project keeps the shared compile cache', async () => {
   vi.stubEnv('VITEST_DISABLE_EXPERIMENTAL_LOG', '1')
@@ -170,7 +175,7 @@ test('types', () => {
 
   expect(stderr).toBe('')
   const probes = results.filter((module) => module.moduleId.endsWith('.test.js'))
-  expect(probeResults(probes)).toEqual([`${cacheWithTenFiles}, variables 0`])
+  expect(probeResults(probes)).toEqual([`${cacheWithManyFiles}, variables 0`])
 })
 
 test.for([
