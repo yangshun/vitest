@@ -186,19 +186,23 @@ export class IstanbulCoverageProvider extends BaseCoverageProvider implements Co
 
     const coverageMap = this.createCoverageMap()
     let coverageMapByEnvironment = this.createCoverageMap()
+    let repeatedCoverages = new Map<string, HashedFileCoverage>()
 
     await this.readCoverageFiles<Record<string, HashedFileCoverage>>({
       onFileRead: (coverage) => {
         for (const filename in coverage) {
           const { hash } = coverage[filename]
 
-          coverageMapByEnvironment.addFileCoverage({
+          mergeFileCoverage(coverageMapByEnvironment, repeatedCoverages, {
             ...(hash && this.fileCoverages.get(hash)),
             ...coverage[filename],
           })
         }
       },
       onFinished: async (project, environment) => {
+        repeatedCoverages.forEach((coverage) => coverageMapByEnvironment.addFileCoverage(coverage))
+        repeatedCoverages = new Map()
+
         // Source maps can change based on projectName and transform mode.
         // Coverage transform re-uses source maps so we need to separate transforms from each other.
         const transformedCoverage = await transformCoverage(coverageMapByEnvironment, (filename) =>
@@ -402,6 +406,55 @@ function extractFileCoverage(
     // Preserve the length to not affect the source map
     code: code.replace(coverageData, () => hits.padEnd(coverageData.length)),
     fileCoverage: { ...fileCoverage, hash },
+  }
+}
+
+/**
+ * Merging coverage maps compares every location of a file. Results with the same hash
+ * have the same locations, so their hits are summed first and merged only once.
+ */
+function mergeFileCoverage(
+  coverageMap: CoverageMap,
+  repeatedCoverages: Map<string, HashedFileCoverage>,
+  coverage: HashedFileCoverage,
+) {
+  const { path, bT } = coverage
+  const hash = bT ? undefined : coverage.hash
+  const repeated = repeatedCoverages.get(path)
+
+  if (repeated && hash && repeated.hash === hash) {
+    addHits(repeated, coverage)
+    return
+  }
+
+  if (repeated) {
+    coverageMap.addFileCoverage(repeated)
+    repeatedCoverages.delete(path)
+  }
+
+  if (hash && coverageMap.data[path]) {
+    repeatedCoverages.set(path, coverage)
+  } else {
+    coverageMap.addFileCoverage(coverage)
+  }
+}
+
+function addHits(target: FileCoverageData, source: FileCoverageData) {
+  for (const metric of ['s', 'f'] as const) {
+    for (const key in source[metric]) {
+      target[metric][key] += source[metric][key]
+    }
+  }
+
+  for (const metric of ['b', 'd'] as const) {
+    const targetHits = target[metric]
+    const sourceHits = source[metric]
+
+    for (const key in sourceHits) {
+      sourceHits[key].forEach((hits, index) => {
+        targetHits![key][index] += hits
+      })
+    }
   }
 }
 
