@@ -90,24 +90,23 @@ test('task locations are found in files with special characters and in helpers',
   )
 
   expect(stderr).toBe('')
-  const locations = ctx!.state
-    .getTestModules()
-    .map((testModule) =>
-      [...testModule.children.allSuites(), ...testModule.children.allTests()].map(
-        ({ name, location }) => `${name}: ${location?.line}:${location?.column}`,
-      ),
-    )
+  const locations = ctx!.state.getTestModules().map((testModule) =>
+    [...testModule.children.allSuites(), ...testModule.children.allTests()].map(
+      // the columns depend on the version of Vite
+      ({ name, location }) => `${name}: line ${location?.line}`,
+    ),
+  )
   expect(locations).toHaveLength(2)
   expect(locations[1]).toEqual(locations[0])
   expect(locations[0]).toMatchInlineSnapshot(`
     [
-      "suite: 5:5",
-      "test: 6:7",
-      "each 1: 7:24",
-      "each 2: 7:24",
-      "from another file: 9:5",
-      "from a helper: 10:59",
-      "from a helper of another file: 11:5",
+      "suite: line 5",
+      "test: line 6",
+      "each 1: line 7",
+      "each 2: line 7",
+      "from another file: line 9",
+      "from a helper: line 10",
+      "from a helper of another file: line 11",
     ]
   `)
 })

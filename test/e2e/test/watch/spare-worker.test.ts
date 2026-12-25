@@ -173,7 +173,7 @@ test('environment', ({ task }) => {
 test('a rerun does not see the packages of another environment', async () => {
   const { ctx, fs, stderr } = await runInlineTests(
     {
-      'dom.test.js': `// @vitest-environment jsdom\n${environmentTest}`,
+      'dom.test.js': `// @vitest-environment ${'jsdom'}\n${environmentTest}`,
       'node.test.js': environmentTest,
     },
     // the worker has the same variables in every run

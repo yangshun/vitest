@@ -102,9 +102,9 @@ test.for([
   const { stderr, results } = await runInlineTests(
     {
       '1.test.js': modulesTest,
-      '2.test.js': `// @vitest-environment jsdom\n${modulesTest}`,
+      '2.test.js': `// @vitest-environment ${'jsdom'}\n${modulesTest}`,
       '3.test.js': modulesTest,
-      '4.test.js': `// @vitest-environment jsdom\n${modulesTest}`,
+      '4.test.js': `// @vitest-environment ${'jsdom'}\n${modulesTest}`,
       '5.test.js': modulesTest,
       'vitest.config.js': `export default { test: ${JSON.stringify(config)} }`,
     },
