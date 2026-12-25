@@ -4,7 +4,7 @@ import type { FetchCachedFileSystemResult, ResolveFunctionResult } from '../../t
 import type { WorkerGlobalState } from '../../types/worker'
 import type { Traces } from '../../utils/traces'
 import type { ExternalModulesExecutor } from '../external-executor'
-import type { CreateImportMeta } from './moduleRunner'
+import type { CreateImportMeta, WarmModule } from './moduleRunner'
 import fs from 'node:fs'
 import { isBrowserExternal, isBuiltin, toBuiltin } from '../../utils/modules'
 import { splitSourceMap } from '../../utils/moduleSourceMap'
@@ -80,7 +80,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
 
   const moduleFiles = vm ? vmModuleFiles : undefined
 
-  const withModuleCode = (result: FetchCachedFileSystemResult) => {
+  const withModuleCode = (result: FetchCachedFileSystemResult): WarmModule => {
     let content = moduleFiles?.get(result.tmp)
     if (!content) {
       content = splitSourceMap(readFileSync(result.tmp, 'utf-8'))
@@ -99,6 +99,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
   let warmModules:
     | Promise<Map<string, FetchResult | FetchCachedFileSystemResult> | null>
     | undefined
+  let loadedWarmModules: Map<string, FetchResult | FetchCachedFileSystemResult> | undefined
 
   function fetchWarmModules() {
     warmModules ??= rpc()
@@ -112,11 +113,35 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
           warm.set(module.url, module)
           warm.set(module.id, module)
         }
+        loadedWarmModules = warm
         return warm
       })
       // if the snapshot cannot be fetched, fall back to per-module fetches
       .catch(() => null)
     return warmModules
+  }
+
+  // a debugger attached to the main process can attach to worker threads too
+  const needsInlineSourceMap = () => state().config.inspector.openInMainProcess || isInspectorOpen()
+
+  // everything that `fetchModule` treats in a special way is left to it
+  function readWarmModule(url: string): WarmModule | undefined {
+    const warmResult = loadedWarmModules?.get(url)
+    if (
+      !warmResult ||
+      !('tmp' in warmResult) ||
+      url[0] !== '/' ||
+      url !== unwrapId(url) ||
+      needsInlineSourceMap() ||
+      getCachedVitestImport(url, state().config.root)
+    ) {
+      return
+    }
+    try {
+      return withModuleCode(warmResult)
+    } catch {
+      // the tmp file is gone — fall back to a live fetch
+    }
   }
 
   // setup files are re-evaluated before every test file, so a reused worker
@@ -171,8 +196,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
     mocker: options.mocker,
     transport: {
       get inlineSourceMap() {
-        // a debugger attached to the main process can attach to worker threads too
-        return state().config.inspector.openInMainProcess || isInspectorOpen()
+        return needsInlineSourceMap()
       },
       async fetchModule(id, importer, options) {
         const resolvingModules = state().resolvingModules
@@ -284,6 +308,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
     getWorkerState: state,
     vm,
     createImportMeta: options.createImportMeta,
+    readWarmModule,
   })
 
   return moduleRunner

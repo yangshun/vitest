@@ -595,7 +595,7 @@ export function getDefaultRequestStubs(context?: vm.Context): Record<string, any
   }
 }
 
-function exportAll(exports: any, sourceModule: any) {
+export function exportAll(exports: any, sourceModule: any, reserved: string[] = ['default']): void {
   // #1120 when a module exports itself it causes
   // call stack error
   if (exports === sourceModule) {
@@ -607,7 +607,7 @@ function exportAll(exports: any, sourceModule: any) {
   }
 
   for (const key in sourceModule) {
-    if (key !== 'default' && !(key in exports)) {
+    if (!reserved.includes(key) && !(key in exports)) {
       try {
         defineExport(exports, key, () => sourceModule[key])
       } catch {}
@@ -616,7 +616,7 @@ function exportAll(exports: any, sourceModule: any) {
 }
 
 // keep consistency with Vite on how exports are defined
-function defineExport(exports: any, key: string | symbol, value: () => any) {
+export function defineExport(exports: any, key: string | symbol, value: () => any): void {
   Object.defineProperty(exports, key, {
     enumerable: true,
     configurable: true,

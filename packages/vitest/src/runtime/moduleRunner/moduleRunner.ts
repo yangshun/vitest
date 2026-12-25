@@ -1,13 +1,22 @@
 import type vm from 'node:vm'
-import type { EvaluatedModuleNode, EvaluatedModules, SSRImportMetadata } from 'vite/module-runner'
+import type {
+  EvaluatedModuleNode,
+  EvaluatedModules,
+  ModuleRunnerContext,
+  SSRImportMetadata,
+} from 'vite/module-runner'
+import type { FetchCachedFileSystemResult } from '../../types/general'
 import type { WorkerGlobalState } from '../../types/worker'
 import type { ExternalModulesExecutor } from '../external-executor'
 import type { ModuleExecutionInfo } from './moduleDebug'
 import type { VitestModuleEvaluator } from './moduleEvaluator'
 import type { VitestTransportOptions } from './moduleTransport'
 import type { TestModuleRunner } from './testModuleRunner'
+import { cleanUrl } from '@vitest/utils/helpers'
+import { dirname, resolve } from 'pathe'
 import * as viteModuleRunner from 'vite/module-runner'
 import { Traces } from '../../utils/traces'
+import { defineExport, exportAll } from './moduleEvaluator'
 import { VitestMocker } from './moduleMocker'
 import { VitestTransport } from './moduleTransport'
 import { injectQuery } from './utils'
@@ -61,6 +70,12 @@ function createImportMetaResolver() {
   return (specifier: string, importer: string) => import.meta.resolve(specifier, importer)
 }
 
+// older versions of Vite create `import.meta` themselves
+const supportsCreateImportMeta = 'createDefaultImportMeta' in viteModuleRunner
+
+// Vite never re-exports these with `export *`
+const RESERVED_EXPORTS = ['default', '__esModule']
+
 // @ts-expect-error overriding private method
 export class VitestModuleRunner extends viteModuleRunner.ModuleRunner implements TestModuleRunner {
   public mocker: VitestMocker
@@ -68,6 +83,7 @@ export class VitestModuleRunner extends viteModuleRunner.ModuleRunner implements
   private _otel: Traces
   private _callstacks: WeakMap<EvaluatedModuleNode, string[]>
   private _transport: VitestTransport
+  private _pendingDynamicImports = 0
 
   constructor(private vitestOptions: VitestModuleRunnerOptions) {
     const options = vitestOptions
@@ -189,6 +205,129 @@ export class VitestModuleRunner extends viteModuleRunner.ModuleRunner implements
     return mockType !== 'manual' && mockType !== 'redirect'
   }
 
+  /**
+   * Handles a static import without the promise chain of `cachedModule` and `cachedRequest`
+   * if the code of the module is available in the worker and no mock can be involved.
+   */
+  private requestStaticImport(
+    url: string,
+    importer: EvaluatedModuleNode,
+    importerId: string,
+    callstack: string[],
+  ): Promise<any> | undefined {
+    // modules of graphs that are imported in parallel run in the order of their depth
+    if (this._pendingDynamicImports > 1) {
+      return
+    }
+    const mod = this.getAvailableModule(url)
+    // Vite decides if the import of a module that is still running is circular
+    if (!mod || (mod.promise && !mod.evaluated)) {
+      return
+    }
+
+    mod.importers.add(importerId)
+    importer.imports.add(mod.id)
+    this._callstacks.set(mod, callstack)
+    this.vitestOptions.getWorkerState().dependencies?.add(mod.id)
+
+    if (!mod.promise) {
+      mod.evaluated = false
+      mod.promise = this.evaluateModule(url, mod, callstack)
+    }
+    return mod.promise
+  }
+
+  private getAvailableModule(url: string): EvaluatedModuleNode | undefined {
+    if (!this.isReusableModule(url) || this.mocker.isResolvingFactories()) {
+      return
+    }
+    let mod = this.evaluatedModules.getModuleByUrl(url)
+    if (!mod?.meta) {
+      const meta = this.vitestOptions.readWarmModule?.(url)
+      if (!meta) {
+        return
+      }
+      mod = this.evaluatedModules.ensureModule(meta.id, meta.url)
+      mod.meta = meta
+    }
+    if (
+      (mod.promise || isInlinedModule(mod.meta!)) &&
+      !('mockedModule' in mod.meta!) &&
+      !this.mocker.getDependencyMock(mod.id)
+    ) {
+      return mod
+    }
+  }
+
+  /**
+   * @internal
+   */
+  public async directRequest(
+    url: string,
+    mod: EvaluatedModuleNode,
+    callstack: string[],
+  ): Promise<any> {
+    if (
+      supportsCreateImportMeta &&
+      this.vitestOptions.createImportMeta &&
+      isInlinedModule(mod.meta!)
+    ) {
+      return this.evaluateModule(url, mod, callstack)
+    }
+    return super.directRequest(url, mod, callstack)
+  }
+
+  private async evaluateModule(
+    url: string,
+    mod: EvaluatedModuleNode,
+    parents: string[],
+  ): Promise<any> {
+    const meta = mod.meta as InlinedModuleMeta
+    const callstack = [...parents, meta.id]
+    const exports = Object.create(null)
+    Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
+    mod.exports = exports
+
+    const request = async (dep: string, metadata?: SSRImportMetadata) => {
+      const depMod = await this.cachedModule(dep, meta.file || meta.id)
+      depMod.importers.add(meta.id)
+      mod.imports.add(depMod.id)
+      return this.cachedRequest(dep, depMod, callstack, metadata)
+    }
+
+    try {
+      const context: ModuleRunnerContext = {
+        // circular imports need the promise of this module, so its code cannot run synchronously
+        [viteModuleRunner.ssrImportMetaKey]: await this.vitestOptions.createImportMeta!(
+          cleanUrl(meta.file || meta.id),
+        ),
+        [viteModuleRunner.ssrImportKey]: (dep: string, metadata?: SSRImportMetadata) =>
+          this.requestStaticImport(dep, mod, meta.id, callstack) ?? request(dep, metadata),
+        // the code after a dynamic import relies on running before the imported module
+        [viteModuleRunner.ssrDynamicImportKey]: async (dep: string) => {
+          dep = String(dep)
+          this._pendingDynamicImports++
+          try {
+            return await request(dep[0] === '.' ? resolve(dirname(url), dep) : dep, {
+              isDynamicImport: true,
+            })
+          } finally {
+            this._pendingDynamicImports--
+          }
+        },
+        [viteModuleRunner.ssrModuleExportsKey]: exports,
+        [viteModuleRunner.ssrExportAllKey]: (source: any) =>
+          exportAll(exports, source, RESERVED_EXPORTS),
+        __vite_ssr_exportName__: (name: string, getter: () => unknown) =>
+          defineExport(exports, name, getter),
+      }
+      await this.vitestOptions.evaluator.runInlinedModule(context, meta.code, mod)
+      return exports
+    } finally {
+      mod.evaluated = true
+    }
+  }
+
   private _cachedRequest(
     url: string,
     module: EvaluatedModuleNode,
@@ -289,6 +428,16 @@ export class VitestModuleRunner extends viteModuleRunner.ModuleRunner implements
   }
 }
 
+interface InlinedModuleMeta {
+  id: string
+  file: string | null
+  code: string
+}
+
+function isInlinedModule(meta: object): meta is InlinedModuleMeta {
+  return 'code' in meta && meta.code != null
+}
+
 export interface VitestModuleRunnerOptions {
   transport: VitestTransportOptions
   evaluator: VitestModuleEvaluator
@@ -302,7 +451,14 @@ export interface VitestModuleRunnerOptions {
   traces?: Traces
   spyModule?: typeof import('@vitest/spy')
   createImportMeta?: CreateImportMeta
+  /**
+   * Reads a module that the server has already processed, without a request to the server.
+   * @internal
+   */
+  readWarmModule?: (url: string) => WarmModule | undefined
 }
+
+export type WarmModule = FetchCachedFileSystemResult & { code: string }
 
 export interface VitestVmOptions {
   context: vm.Context
