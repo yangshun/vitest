@@ -15,7 +15,7 @@ Defines the maximum concurrency for test workers. Accepts either a number or a p
 - Number: spawns up to the specified number of workers.
 - Percentage string (e.g., "50%"): computes the worker count as the given percentage of the machine’s available parallelism.
 
-With [`isolate`](/config/isolate), the `forks` and `threads` pools also start up to two more workers while the others are busy. They load Vitest and wait, and run your code only after another worker finishes.
+With [`isolate`](/config/isolate), the `forks` and `threads` pools also start up to two more workers while the others are busy. They load Vitest and wait, and run your code only after another worker finishes. In watch mode, one worker also stays ready for the next rerun.
 
 ## Example
 
