@@ -387,6 +387,10 @@ function canSpawnEarly({ worker, isolate, project, env }: PoolTask): boolean {
   if (!isolate || (worker !== 'forks' && worker !== 'threads')) {
     return false
   }
+  // nothing else should use the CPU while a benchmark is running
+  if (project.config.benchmark.enabled) {
+    return false
+  }
   return ![...project.config.execArgv, env.NODE_OPTIONS ?? ''].some((options) =>
     PRELOAD_OPTIONS_RE.test(options),
   )
