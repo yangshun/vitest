@@ -3,7 +3,13 @@ import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
-import { readModuleCacheFolders, runInlineTests, runVitest, runVitestCli } from '../../test-utils'
+import {
+  readModuleCacheFolders,
+  runInlineTests,
+  runVitest,
+  runVitestCli,
+  useTmpFS,
+} from '../../test-utils'
 
 const fixture = resolve(import.meta.dirname, '../fixtures/compile-cache')
 const cacheDir = resolve(fixture, 'node_modules/.cache/compile-cache-test')
@@ -88,6 +94,61 @@ test('the cache is stripped from workers when v8 coverage is enabled', async () 
   // worker's jsdom graph must not reach the cache
   const entries = existsSync(cacheDir) ? cacheEntries() : []
   expect(entries.length).toBeLessThan(300)
+})
+
+test.for<[string, NodeJS.ProcessEnv, boolean]>([
+  ['by default', {}, true],
+  ['NODE_DISABLE_COMPILE_CACHE', { NODE_DISABLE_COMPILE_CACHE: '1' }, false],
+  ['NODE_V8_COVERAGE', { NODE_V8_COVERAGE: 'tmp/v8-coverage' }, false],
+])('the CLI process caches its own modules: %s', async ([, env, isEnabled]) => {
+  const { root } = useTmpFS({
+    'vitest.config.js': `
+      import module from 'node:module'
+
+      process.env.CLI_CACHE = module.getCompileCacheDir() ?? 'none'
+      export default { test: { maxWorkers: 1, fsModuleCache: false } }
+    `,
+    ...Object.fromEntries(
+      Array.from({ length: 4 }, (_, i) => [
+        `basic-${i}.test.js`,
+        `
+          import module from 'node:module'
+          import { expect, test } from 'vitest'
+
+          test('the worker does not use the cache of the CLI process', () => {
+            expect(module.getCompileCacheDir()).not.toBe(process.env.CLI_CACHE)
+          })
+        `,
+      ]),
+    ),
+  })
+  const tmp = join(root, 'tmp')
+  const cliCache = join(tmp, 'node-compile-cache')
+
+  const run = async () => {
+    const { stderr, exitCode } = await runVitestCli(
+      { nodeOptions: { cwd: root, env: { TMPDIR: tmp, TMP: tmp, TEMP: tmp, ...env } } },
+      'run',
+    )
+    expect(stderr).toBe('')
+    expect(exitCode).toBe(0)
+  }
+
+  await run()
+  expect(existsSync(cliCache)).toBe(isEnabled)
+  if (!isEnabled) {
+    return
+  }
+  const modified = () =>
+    Object.fromEntries(
+      cacheEntries(cliCache).map((file) => [file, statSync(join(cliCache, file)).mtimeMs]),
+    )
+  const entries = modified()
+  // Vitest and Vite
+  expect(Object.keys(entries).length).toBeGreaterThan(20)
+
+  await run()
+  expect(modified()).toMatchObject(entries)
 })
 
 const probe = `
