@@ -29,15 +29,16 @@ export interface TestFixtureItem extends FixtureOptions {
 export type UserFixtures = Record<string, unknown>
 export type FixtureRegistrations = Map<string, TestFixtureItem>
 
+type FixtureContextOwner = File | { type: 'worker' }
+type FixtureContexts = Map<TestFixtures, Record<string, any>>
+
 export class TestFixtures {
-  private _suiteContexts: WeakMap<
-    Suite | { type: 'worker' },
-    /* context object */ Record<string, unknown>
-  >
   private _overrides = new WeakMap<Suite, FixtureRegistrations>()
   private _registrations: FixtureRegistrations
+  private _definitionIndex: number
 
-  private static _definitions: TestFixtures[] = []
+  private static _definitionsCount = 0
+  private static _contexts = new WeakMap<FixtureContextOwner, FixtureContexts>()
   private static _builtinFixtures: string[] = [
     'task',
     'signal',
@@ -54,15 +55,21 @@ export class TestFixtures {
   private static _workerContextSuite = { type: 'worker' } as const
 
   static async cleanupWorkerContexts(): Promise<void> {
-    await callFixtureCleanups(TestFixtures._definitions.map((f) => f.getWorkerContext())).finally(
-      () => {
-        TestFixtures._definitions.length = 0
-      },
-    )
+    const owner = TestFixtures._workerContextSuite
+    await callFixtureCleanups(TestFixtures.getContexts(owner)).finally(() => {
+      TestFixtures._contexts.delete(owner)
+    })
   }
 
   static getFileContexts(file: File): Record<string, any>[] {
-    return TestFixtures._definitions.map((f) => f.getFileContext(file))
+    return TestFixtures.getContexts(file)
+  }
+
+  // in the order of definition, because the teardown order depends on it
+  private static getContexts(owner: FixtureContextOwner): Record<string, any>[] {
+    return Array.from(TestFixtures._contexts.get(owner) ?? [])
+      .sort(([a], [b]) => a._definitionIndex - b._definitionIndex)
+      .map(([, context]) => context)
   }
 
   static isFixtureOptions(obj: unknown): boolean {
@@ -74,8 +81,7 @@ export class TestFixtures {
 
   constructor(registrations?: FixtureRegistrations) {
     this._registrations = registrations ?? new Map()
-    this._suiteContexts = new WeakMap()
-    TestFixtures._definitions.push(this)
+    this._definitionIndex = TestFixtures._definitionsCount++
   }
 
   extend(runner: VitestRunner, userFixtures: UserFixtures): TestFixtures {
@@ -124,17 +130,25 @@ export class TestFixtures {
   }
 
   getFileContext(file: File): Record<string, any> {
-    if (!this._suiteContexts.has(file)) {
-      this._suiteContexts.set(file, Object.create(null))
-    }
-    return this._suiteContexts.get(file)!
+    return this.getContext(file)
   }
 
   getWorkerContext(): Record<string, any> {
-    if (!this._suiteContexts.has(TestFixtures._workerContextSuite)) {
-      this._suiteContexts.set(TestFixtures._workerContextSuite, Object.create(null))
+    return this.getContext(TestFixtures._workerContextSuite)
+  }
+
+  private getContext(owner: FixtureContextOwner): Record<string, any> {
+    let contexts = TestFixtures._contexts.get(owner)
+    if (!contexts) {
+      contexts = new Map()
+      TestFixtures._contexts.set(owner, contexts)
     }
-    return this._suiteContexts.get(TestFixtures._workerContextSuite)!
+    let context = contexts.get(this)
+    if (!context) {
+      context = Object.create(null) as Record<string, any>
+      contexts.set(this, context)
+    }
+    return context
   }
 
   private parseUserFixtures(
