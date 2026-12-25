@@ -59,8 +59,9 @@ test('throws an error if test reloads the iframe during a test run', async () =>
     'iframe-reload.test.ts': `
       import { test } from 'vitest';
 
-      test('reload iframe', () => {
+      test('reload iframe', async () => {
         location.reload();
+        await new Promise(() => {});
       });
     `,
   })
