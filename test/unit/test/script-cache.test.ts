@@ -1,6 +1,23 @@
 import type { TransformResult } from 'vite'
-import { expect, test } from 'vitest'
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, onTestFinished, test } from 'vitest'
 import { ScriptCache, WorkerScripts } from '../../../packages/vitest/src/node/pools/scriptCache'
+import {
+  readStoredModule,
+  SharedScript,
+  writeScripts,
+} from '../../../packages/vitest/src/runtime/moduleRunner/scriptCache'
 
 const scriptSize = { cacheSize: 200, codeSize: 100, sourceMapSize: 300 }
 
@@ -76,3 +93,63 @@ test('limits the size of all scripts and of one pack', () => {
   ])
   expect(next.worker.startWriting()).toBe(undefined)
 })
+
+function useDirectory() {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'vitest-script-cache-')))
+  onTestFinished(() => rmSync(directory, { recursive: true }))
+  return directory
+}
+
+function writePack(path: string, modules: { tmp: string; code: string; sourceMap?: string }[]) {
+  for (const { tmp, code, sourceMap } of modules) {
+    new SharedScript(tmp, { code, sourceMap }).compile(code, code, { filename: tmp })
+  }
+  const positions = writeScripts({ path, tmpFiles: modules.map(({ tmp }) => tmp) })!
+  return modules.map(({ tmp }, index) =>
+    readStoredModule({
+      id: tmp,
+      file: tmp,
+      url: tmp,
+      tmp,
+      cached: true,
+      invalidate: false,
+      script: { pack: { path }, ...positions[index]! },
+    }),
+  )
+}
+
+test('reads the code and the source map of every module', () => {
+  const modules = writePack(join(useDirectory(), 'pack'), [
+    { tmp: '/first €', code: 'const first = "€"', sourceMap: '{"mappings":"€"}' },
+    { tmp: '/second', code: 'const second = 2' },
+  ])
+  expect(modules.map((module) => module && { ...module, sharedScript: undefined })).toEqual([
+    { code: 'const first = "€"', sourceMap: '{"mappings":"€"}', sharedScript: undefined },
+    { code: 'const second = 2', sourceMap: undefined, sharedScript: undefined },
+  ])
+})
+
+test.runIf(process.platform === 'linux')(
+  'a descriptor that belongs to another file is not used',
+  () => {
+    const directory = useDirectory()
+    const path = join(directory, 'pack')
+    const [module] = writePack(path, [
+      { tmp: '/closed', code: 'const value = 1', sourceMap: '{"mappings":""}' },
+    ])
+    const pack = readdirSync('/proc/self/fd').find((fd) => {
+      try {
+        return readlinkSync(`/proc/self/fd/${fd}`) === path
+      } catch {
+        return false
+      }
+    })
+    closeSync(Number(pack))
+    const other = join(directory, 'other')
+    writeFileSync(other, 'x'.repeat(100_000))
+    const descriptors = [openSync(other, 'r'), openSync(other, 'r')]
+    onTestFinished(() => descriptors.forEach((fd) => closeSync(fd)))
+
+    expect(module!.sourceMap).toBe('{"mappings":""}')
+  },
+)

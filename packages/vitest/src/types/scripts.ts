@@ -1,4 +1,5 @@
-// a pack contains the V8 code cache, the code and the source map of every module
+// a pack contains two sections for every module, and each one ends with the path of the module:
+// the V8 code cache with the code, and the source map
 export interface WrittenScript {
   offset: number
   cacheSize: number

@@ -57,7 +57,7 @@ export function readStoredModule({
   }
   const { pack, offset, cacheSize, codeSize, sourceMapSize } = script
   const size = cacheSize + codeSize
-  const content = readPack(pack.path, offset, size)
+  const content = readSection(pack.path, tmp, offset, size)
   if (!content) {
     return undefined
   }
@@ -66,7 +66,8 @@ export function readStoredModule({
     code: content.toString('utf-8', cacheSize),
     // only stack traces need the source map
     get sourceMap() {
-      sourceMap ??= readPack(pack.path, offset + size, sourceMapSize)?.toString('utf-8')
+      const sourceMapOffset = offset + size + Buffer.byteLength(tmp)
+      sourceMap ??= readSection(pack.path, tmp, sourceMapOffset, sourceMapSize)?.toString('utf-8')
       return sourceMap || undefined
     },
   }
@@ -74,18 +75,26 @@ export function readStoredModule({
   return Object.assign(module, { sharedScript: new SharedScript(tmp, module, cachedData) })
 }
 
-function readPack(path: string, offset: number, size: number): Buffer | undefined {
+function readSection(pack: string, tmp: string, offset: number, size: number): Buffer | undefined {
+  const openedFd = openPacks.get(pack)
+  let fd = openedFd
   try {
-    let fd = openPacks.get(path)
-    if (fd === undefined) {
-      fd = openSync(path, 'r')
-      openPacks.set(path, fd)
-    }
-    const content = Buffer.allocUnsafeSlow(size)
+    fd ??= openSync(pack, 'r')
+    const content = Buffer.allocUnsafeSlow(size + Buffer.byteLength(tmp))
     // `mock-fs` doesn't replace this method, so it can also read the source map during a test
-    return readvSync(fd, [content], offset) === size ? content : undefined
-  } catch {
-    return undefined
+    const isComplete = readvSync(fd, [content], offset) === content.length
+    if (isComplete && content.toString('utf-8', size) === tmp) {
+      openPacks.set(pack, fd)
+      return content.subarray(0, size)
+    }
+  } catch {}
+  if (openedFd !== undefined) {
+    // a test closed the file, its descriptor can already belong to another one
+    openPacks.delete(pack)
+    return readSection(pack, tmp, offset, size)
+  }
+  if (fd !== undefined) {
+    closeSync(fd)
   }
 }
 
@@ -104,14 +113,15 @@ export function writeScripts({
       const cachedData = compiled.script.createCachedData()
       const code = Buffer.from(compiled.code)
       const sourceMap = Buffer.from(compiled.sourceMap ?? '')
-      chunks.push(cachedData, code, sourceMap)
+      const id = Buffer.from(tmp)
+      chunks.push(cachedData, code, id, sourceMap, id)
       const position = {
         offset,
         cacheSize: cachedData.length,
         codeSize: code.length,
         sourceMapSize: sourceMap.length,
       }
-      offset += cachedData.length + code.length + sourceMap.length
+      offset += cachedData.length + code.length + sourceMap.length + 2 * id.length
       return position
     })
     if (chunks.length) {
