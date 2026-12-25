@@ -377,8 +377,10 @@ export class PoolRunner {
       const stopSpan = this.startTracesSpan('vitest.worker.stop')
       await this.withTimeout(
         new Promise<void>((resolve) => {
+          let isStopped = false
           const onStop = (response: WorkerResponse) => {
             if (response.type === 'stopped') {
+              isStopped = true
               if (response.error) {
                 stopSpan.recordException(response.error as Error)
                 this.project.vitest.state.catchError(response.error, 'Teardown Error')
@@ -397,7 +399,15 @@ export class PoolRunner {
 
           this.on('message', onStop)
           // a worker that is killed while it stops never answers
-          this.worker.on('exit', () => afterLastMessages(resolve))
+          this.worker.on('exit', (code?: number, signal?: string) => {
+            const { message } = this.createExitError(code, signal)
+            afterLastMessages(() => {
+              if (!isStopped) {
+                this.project.vitest.logger.error(`[vitest-pool]: ${message}.`)
+              }
+              resolve()
+            })
+          })
           this.postMessage({
             type: 'stop',
             __vitest_worker_request__: true,
@@ -468,6 +478,13 @@ export class PoolRunner {
   }
 
   private emitUnexpectedExit = (code?: number, signal?: string): void => {
+    const error = this.createExitError(code, signal)
+    this._state = RunnerState.STOPPED
+
+    this._eventEmitter.emit('error', error)
+  }
+
+  private createExitError(code?: number, signal?: string): Error {
     const hasCode = typeof code === 'number'
     const errorDetails =
       hasCode || signal
@@ -476,12 +493,9 @@ export class PoolRunner {
     const testFileDetails = this._lastTestFiles.length
       ? ` while running test file${this._lastTestFiles.length === 1 ? '' : 's'} ${this._lastTestFiles.join(', ')}`
       : ''
-    const error = new Error(
+    return new Error(
       `Worker exited unexpectedly ${errorDetails}during ${this._state} state${testFileDetails}`,
     )
-    this._state = RunnerState.STOPPED
-
-    this._eventEmitter.emit('error', error)
   }
 
   private waitForStart() {

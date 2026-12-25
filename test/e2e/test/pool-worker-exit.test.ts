@@ -228,8 +228,8 @@ test('run with a queued module after worker death is reported as failed', async 
   expect(exitCode).toBe(1)
 })
 
-test('forks worker that is killed while it stops does not block the run', async () => {
-  const { stderr, testTree } = await runInlineTests(
+test('forks worker that is killed while it stops is reported and does not block the run', async () => {
+  const { stderr, root, testTree } = await runInlineTests(
     {
       'setup.ts': `
         process.on('message', (message) => {
@@ -247,7 +247,12 @@ test('forks worker that is killed while it stops does not block the run', async 
     { pool: 'forks', setupFiles: './setup.ts' },
   )
 
-  expect(stderr).toBe('')
+  // Windows has no signals
+  const output = stderr.replace('with exit code 1', 'with signal SIGKILL').replace(root, '<root>')
+  expect(output).toMatchInlineSnapshot(`
+    "[vitest-pool]: Worker exited unexpectedly with signal SIGKILL during stopping state while running test file <root>/basic.test.ts.
+    "
+  `)
   expect(testTree()).toMatchInlineSnapshot(`
     {
       "basic.test.ts": {
