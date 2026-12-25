@@ -191,3 +191,14 @@ test.for([
   expect(stderr).toBe('')
   expect(probeResults(results)).toEqual(['cache off, variables 0'])
 })
+
+test('NODE_V8_COVERAGE keeps the shared compile cache off', async () => {
+  vi.stubEnv('NODE_V8_COVERAGE', resolve(fixture, 'node_modules/.cache/v8-coverage'))
+  onTestFinished(() => {
+    vi.unstubAllEnvs()
+  })
+  const { stderr, results } = await runInlineTests(probeFiles(4), { pool: 'forks', maxWorkers: 1 })
+
+  expect(stderr).toBe('')
+  expect(probeResults(results)).toEqual(['cache off, variables 0'])
+})

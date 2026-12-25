@@ -137,6 +137,8 @@ export function createPool(ctx: Vitest): ProcessPool {
             project.config.isolate &&
             !env.NODE_COMPILE_CACHE &&
             !env.NODE_DISABLE_COMPILE_CACHE &&
+            // the coverage of cached code is not precise
+            !env.NODE_V8_COVERAGE &&
             ((compileCacheFiles.get(project) ?? 0) >=
               COMPILE_CACHE_MIN_FILES_RATIO * project.config.maxWorkers ||
               existsSync(compileCacheDir))
