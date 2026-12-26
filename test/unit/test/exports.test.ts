@@ -1,6 +1,11 @@
-import { resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { isBuiltin } from 'node:module'
+import { dirname, resolve } from 'node:path'
+import { parseAst } from 'vite'
 import { expect, it } from 'vitest'
 import { getPackageExportsManifest } from 'vitest-package-exports'
+
+const distDir = resolve(import.meta.dirname, '../../../packages/vitest/dist')
 
 it('exports snapshot', async ({ skip, task }) => {
   skip(task.file.pool !== 'threads', 'run only once inside threads')
@@ -154,3 +159,28 @@ it('exports snapshot', async ({ skip, task }) => {
     }
   `)
 })
+
+it.for(['index.js', 'browser.js', 'traces.js'])(
+  '%s does not load Node.js modules, so it works in the browser',
+  (entry, { skip, task }) => {
+    skip(task.file.pool !== 'threads', 'run only once inside threads')
+
+    const files = new Set([resolve(distDir, entry)])
+    const packages = new Set<string>()
+    for (const file of files) {
+      for (const node of parseAst(readFileSync(file, 'utf-8')).body) {
+        if (!('source' in node) || !node.source) {
+          continue
+        }
+        const { value } = node.source
+        if (value.startsWith('.')) {
+          files.add(resolve(dirname(file), value))
+        } else {
+          packages.add(value)
+        }
+      }
+    }
+
+    expect([...packages].filter(isBuiltin)).toEqual([])
+  },
+)

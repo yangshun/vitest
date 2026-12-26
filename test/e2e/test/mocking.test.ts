@@ -1637,3 +1637,41 @@ test('spies on a method, then freezes its object', () => {
     `)
   },
 )
+
+test('vi.importMock of a builtin module ignores the mock of an earlier file', async () => {
+  const { stderr, testTree } = await runInlineTests(
+    {
+      '1-factory.test.js': `
+        import { existsSync } from 'node:fs'
+        import { expect, test, vi } from 'vitest'
+
+        vi.mock('node:fs', () => ({ existsSync: 'factory' }))
+
+        test('uses the factory', () => {
+          expect(existsSync).toBe('factory')
+        })
+      `,
+      '2-import.test.js': `
+        import { expect, test, vi } from 'vitest'
+
+        test('imports an automock', async () => {
+          const fs = await vi.importMock('node:fs')
+          expect(vi.isMockFunction(fs.existsSync)).toBe(true)
+        })
+      `,
+    },
+    { isolate: false, maxWorkers: 1, sequence: { sequencer: StableTestFileOrderSorter } },
+  )
+
+  expect(stderr).toBe('')
+  expect(testTree()).toMatchInlineSnapshot(`
+    {
+      "1-factory.test.js": {
+        "uses the factory": "passed",
+      },
+      "2-import.test.js": {
+        "imports an automock": "passed",
+      },
+    }
+  `)
+})

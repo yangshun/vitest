@@ -160,6 +160,48 @@ test('a cached file removed mid-run is re-transformed instead of failing', async
   })
 })
 
+test('a cached file removed before the worker reads it is fetched again', async () => {
+  const cachePath = join(import.meta.dirname, '../fixtures/.tmp-removed-module-cache')
+  rmSync(cachePath, { force: true, recursive: true })
+  restore.push(() => rmSync(cachePath, { force: true, recursive: true }))
+
+  const { stderr, testTree } = await runInlineTests(
+    {
+      // removes the cache as soon as the server answers with the path of a cached file
+      'setup.js': /* js */ `
+      import { rmSync } from "node:fs"
+      process.prependListener("message", (message) => {
+        if (!globalThis.removedFile && message?.r?.cached) {
+          globalThis.removedFile = message.r.tmp
+          rmSync(${JSON.stringify(cachePath)}, { force: true, recursive: true })
+        }
+      })
+    `,
+      'basic.test.js': /* js */ `
+      import { expect, test } from "vitest"
+      test("still runs", () => {
+        expect(globalThis.removedFile).toBeTypeOf("string")
+      })
+    `,
+    },
+    {
+      pool: 'forks',
+      setupFiles: './setup.js',
+      fsModuleCache: true,
+      fsModuleCachePath: cachePath,
+    },
+  )
+
+  expect(stderr).toBe('')
+  expect(testTree()).toMatchInlineSnapshot(`
+    {
+      "basic.test.js": {
+        "still runs": "passed",
+      },
+    }
+  `)
+})
+
 test('the cache is still populated and reused when nothing interferes', async () => {
   const cachePath = join(import.meta.dirname, '../fixtures/.tmp-healthy-module-cache')
   rmSync(cachePath, { force: true, recursive: true })

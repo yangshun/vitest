@@ -142,6 +142,10 @@ export class VitestMocker extends BareModuleMocker {
     return Promise.race([request(), cycle]).finally(() => this.waitListeners.delete(onWait))
   }
 
+  public isResolvingFactories(): boolean {
+    return this.pendingFactories.size > 0
+  }
+
   private currentFactories(): string[] {
     return (this.factoryContexts.getStore() ?? []).map((context) => context.mockId)
   }

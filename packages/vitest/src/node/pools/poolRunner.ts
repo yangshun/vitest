@@ -5,6 +5,7 @@ import type { RunnerRPC, RuntimeRPC } from '../../types/rpc'
 import type { ContextTestEnvironment, WorkerExecuteContext } from '../../types/worker'
 import type { Traces } from '../../utils/traces'
 import type { TestProject } from '../project'
+import type { WorkerScripts } from './scriptCache'
 import type {
   PoolOptions,
   PoolRunnerOTEL,
@@ -16,6 +17,7 @@ import type {
 import { EventEmitter } from 'node:events'
 import { createDefer } from '@vitest/utils/helpers'
 import { createBirpc } from 'birpc'
+import { canPreloadEnvironment } from '../../integrations/env/preload'
 import { createMethodsRPC, createModuleFetcher, prewarmModuleGraph } from './rpc'
 
 enum RunnerState {
@@ -40,17 +42,26 @@ interface StopOptions {
    * blocking function call and it won't response to `{ type: 'stop' }` messages.
    */
   force: boolean
+  /**
+   * Store the compiled scripts for the workers that start later.
+   */
+  shareScripts?: boolean
 }
 
 const START_TIMEOUT = 60_000
 const STOP_TIMEOUT = 60_000
 
 // the Vite environments of the builtin test environments, custom ones are only known in the worker
-const builtinViteEnvironments: Record<string, string> = {
+export const builtinViteEnvironments: Record<string, string> = {
   node: 'ssr',
   'edge-runtime': 'ssr',
   jsdom: 'client',
   'happy-dom': 'client',
+}
+
+// the last messages of a worker can arrive one turn of the event loop after its exit
+function afterLastMessages(callback: () => void): void {
+  setImmediate(() => setImmediate(callback))
 }
 
 /** @experimental */
@@ -60,9 +71,12 @@ export class PoolRunner {
 
   public readonly project: TestProject
   public environment: ContextTestEnvironment
+  /** The environment whose package is loaded before the worker starts. */
+  public preloadedEnvironment: string | undefined
 
   private _lastTestFiles: string[]
   private _prewarming: Promise<void> | undefined
+  private _spawning: Promise<void> | undefined
   private _state: RunnerState = RunnerState.IDLE
   private _operationLock: DeferPromise<void> | null = null
   private _terminatePromise: DeferPromise<void> = createDefer()
@@ -73,7 +87,8 @@ export class PoolRunner {
     rpc: [unknown]
   }> = new EventEmitter()
 
-  private _offCancel: () => void
+  private _getJsdomCache: PoolOptions['getJsdomCache']
+  private _offCancel: (() => void) | undefined
   private _rpc: BirpcReturn<RunnerRPC, RuntimeRPC>
 
   private _otel: PoolRunnerOTEL | null = null
@@ -94,9 +109,11 @@ export class PoolRunner {
   constructor(
     options: PoolOptions,
     public worker: PoolWorker,
+    private _scripts?: WorkerScripts,
   ) {
     this.project = options.project
     this.environment = options.environment
+    this._getJsdomCache = options.getJsdomCache
 
     const vitest = this.project.vitest
     this._lastTestFiles = []
@@ -120,6 +137,7 @@ export class PoolRunner {
         collect: options.method === 'collect',
         cacheFs: worker.cacheFs,
         prewarming: () => this._prewarming,
+        scripts: this._scripts,
       }),
       {
         eventNames: ['onCancel'],
@@ -132,8 +150,6 @@ export class PoolRunner {
         timeout: -1,
       },
     )
-
-    this._offCancel = vitest.onCancel((reason) => this._rpc.onCancel(reason))
   }
 
   /**
@@ -206,6 +222,49 @@ export class PoolRunner {
     return activeContext ? this._traces.getContextCarrier(activeContext) : undefined
   }
 
+  /**
+   * Starts the process or the thread, `start` prepares it for the test file.
+   */
+  spawn(options: { preloadEnvironment: boolean } = { preloadEnvironment: true }): Promise<void> {
+    this._spawning ??= this.spawnWorker(options.preloadEnvironment)
+    return this._spawning
+  }
+
+  private async spawnWorker(preloadEnvironment: boolean): Promise<void> {
+    await this._traces.$(
+      `vitest.${this.worker.name}.start`,
+      { context: this._otel?.workerContext },
+      () => this.worker.start(),
+    )
+
+    // Attach event listeners AFTER starting worker to avoid issues
+    // if worker.start() fails
+    this.worker.on('error', this.emitWorkerError)
+    this.worker.on('exit', this.emitUnexpectedExit)
+    this.worker.on('message', this.emitWorkerMessage)
+
+    if (preloadEnvironment && this.canPreloadEnvironment()) {
+      this.preloadedEnvironment = this.environment.name
+      this.postMessage({
+        __vitest_worker_request__: true,
+        type: 'preload',
+        environment: this.preloadedEnvironment,
+        jsdomCache: this.environment.name === 'jsdom' ? this._getJsdomCache?.() : undefined,
+      })
+    }
+  }
+
+  private canPreloadEnvironment(): boolean {
+    return (
+      (this.worker.name === 'forks' || this.worker.name === 'threads') &&
+      canPreloadEnvironment(this.environment.name) &&
+      // OpenTelemetry and the module hooks are registered before the environment is loaded
+      !this._traces.isEnabled() &&
+      !this.project.config.openTelemetry?.enabled &&
+      this.project.config.experimental.viteModuleRunner !== false
+    )
+  }
+
   async start(options: { workerId: number; memoryLimit?: number | null }): Promise<void> {
     // Wait for any ongoing operation to complete
     if (this._operationLock) {
@@ -227,18 +286,10 @@ export class PoolRunner {
     const startedAt = performance.now()
     try {
       this._state = RunnerState.STARTING
+      // every run clears the listeners, and the worker can be spawned before the run
+      this._offCancel = this.project.vitest.onCancel((reason) => this._rpc.onCancel(reason))
 
-      await this._traces.$(
-        `vitest.${this.worker.name}.start`,
-        { context: this._otel?.workerContext },
-        () => this.worker.start(),
-      )
-
-      // Attach event listeners AFTER starting worker to avoid issues
-      // if worker.start() fails
-      this.worker.on('error', this.emitWorkerError)
-      this.worker.on('exit', this.emitUnexpectedExit)
-      this.worker.on('message', this.emitWorkerMessage)
+      await this.spawn()
 
       startSpan = this.startTracesSpan('vitest.worker.start')
       const startPromise = this.withTimeout(this.waitForStart(), START_TIMEOUT)
@@ -276,8 +327,8 @@ export class PoolRunner {
 
       this._state = RunnerState.STARTED
 
-      // record how long it took to spawn this worker, load its bundle and set up the
-      // environment, so the reporter can surface the cost of `isolate: true`
+      // record how long the test file waited for this worker to spawn, load its bundle
+      // and set up the environment, so the reporter can surface the cost of `isolate: true`
       const { state } = this.project.vitest
       state.startupTime += performance.now() - startedAt
       state.workersSpawned += 1
@@ -304,7 +355,7 @@ export class PoolRunner {
 
     this._otel?.span.setAttribute('vitest.worker.files', this._otel.files)
 
-    if (this._state === RunnerState.IDLE) {
+    if (this._state === RunnerState.IDLE && !this._spawning) {
       this._otel?.span.end()
       this._state = RunnerState.STOPPED
       return
@@ -315,6 +366,8 @@ export class PoolRunner {
 
     try {
       this._state = RunnerState.STOPPING
+      // a failed spawn is reported by `start`, the worker still has to be stopped
+      await this._spawning?.catch(() => {})
 
       // Remove exit and error listeners early to avoid "unexpected exit" and
       // channel teardown errors during shutdown
@@ -324,12 +377,15 @@ export class PoolRunner {
       const stopSpan = this.startTracesSpan('vitest.worker.stop')
       await this.withTimeout(
         new Promise<void>((resolve) => {
+          let isStopped = false
           const onStop = (response: WorkerResponse) => {
             if (response.type === 'stopped') {
+              isStopped = true
               if (response.error) {
                 stopSpan.recordException(response.error as Error)
                 this.project.vitest.state.catchError(response.error, 'Teardown Error')
               }
+              this._scripts?.finishWriting(response.writtenScripts)
 
               resolve()
               this.off('message', onStop)
@@ -342,10 +398,21 @@ export class PoolRunner {
           }
 
           this.on('message', onStop)
+          // a worker that is killed while it stops never answers
+          this.worker.on('exit', (code?: number, signal?: string) => {
+            const { message } = this.createExitError(code, signal)
+            afterLastMessages(() => {
+              if (!isStopped) {
+                this.project.vitest.logger.error(`[vitest-pool]: ${message}.`)
+              }
+              resolve()
+            })
+          })
           this.postMessage({
             type: 'stop',
             __vitest_worker_request__: true,
             otelCarrier: this.getOTELCarrier(),
+            writeScripts: options?.shareScripts ? this._scripts?.startWriting() : undefined,
           })
         }),
         STOP_TIMEOUT,
@@ -354,7 +421,7 @@ export class PoolRunner {
         .finally(() => stopSpan.end())
 
       this._eventEmitter.removeAllListeners()
-      this._offCancel()
+      this._offCancel?.()
       this._rpc.$close(new Error('[vitest-pool-runner]: Pending methods while closing rpc'))
 
       // Stop the worker process (this sets _fork/_thread to undefined)
@@ -365,6 +432,8 @@ export class PoolRunner {
         () => this.worker.stop(),
       )
     } finally {
+      // the worker can exit before it answers
+      this._scripts?.finishWriting([])
       this._state = RunnerState.STOPPED
       this._lastTestFiles = []
       this._operationLock.resolve()
@@ -409,6 +478,13 @@ export class PoolRunner {
   }
 
   private emitUnexpectedExit = (code?: number, signal?: string): void => {
+    const error = this.createExitError(code, signal)
+    this._state = RunnerState.STOPPED
+
+    this._eventEmitter.emit('error', error)
+  }
+
+  private createExitError(code?: number, signal?: string): Error {
     const hasCode = typeof code === 'number'
     const errorDetails =
       hasCode || signal
@@ -417,12 +493,9 @@ export class PoolRunner {
     const testFileDetails = this._lastTestFiles.length
       ? ` while running test file${this._lastTestFiles.length === 1 ? '' : 's'} ${this._lastTestFiles.join(', ')}`
       : ''
-    const error = new Error(
+    return new Error(
       `Worker exited unexpectedly ${errorDetails}during ${this._state} state${testFileDetails}`,
     )
-    this._state = RunnerState.STOPPED
-
-    this._eventEmitter.emit('error', error)
   }
 
   private waitForStart() {

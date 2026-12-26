@@ -26,6 +26,7 @@ import type { CoverageProvider, ResolvedCoverageOptions } from './types/coverage
 import type { Reporter } from './types/reporter'
 import type { TestRunResult } from './types/tests'
 import type { VCSProvider } from './vcs/vcs'
+import { rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import os, { tmpdir } from 'node:os'
 import { SnapshotManager } from '@vitest/snapshot/manager'
@@ -1840,6 +1841,20 @@ export class Vitest {
   }
 
   /**
+   * An interrupted process exits without `close`.
+   * @internal
+   */
+  _clearTmpDirsOnExit(): void {
+    for (const tmpDir of [this._tmpDir, ...this.projects.map((project) => project.tmpDir)]) {
+      if (tmpDir) {
+        try {
+          rmSync(tmpDir, { recursive: true, force: true })
+        } catch {}
+      }
+    }
+  }
+
+  /**
    * Closes all projects and exit the process
    * @param force If true, the process will exit immediately after closing the projects.
    */
@@ -1888,14 +1903,28 @@ export class Vitest {
 
   /** @internal */
   async report<T extends keyof Reporter>(name: T, ...args: ArgumentsType<Reporter[T]>) {
-    await Promise.all(
-      this.reporters.map((r) =>
-        r[name]?.(
-          // @ts-expect-error let me go
-          ...args,
-        ),
-      ),
-    )
+    await this._report(name, ...args)
+  }
+
+  /**
+   * Returns a promise only if a reporter does, so events of synchronous reporters don't wait.
+   * @internal
+   */
+  _report<T extends keyof Reporter>(
+    name: T,
+    ...args: ArgumentsType<Reporter[T]>
+  ): Promise<unknown> | undefined {
+    let pending: unknown[] | undefined
+    for (const reporter of this.reporters) {
+      const result: unknown = reporter[name]?.(
+        // @ts-expect-error let me go
+        ...args,
+      )
+      if (result) {
+        ;(pending ??= []).push(result)
+      }
+    }
+    return pending && Promise.all(pending)
   }
 
   /** @internal */

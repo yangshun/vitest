@@ -178,6 +178,120 @@ test('file fixtures of different test.extend calls tear down one at a time', asy
   `)
 })
 
+test.each(['file', 'worker'])(
+  '%s fixtures tear down in the reverse order of their definition, not of their first use',
+  async (scope) => {
+    const { stdout, stderr } = await runInlineTests(
+      {
+        'fixtures.ts': `
+          import { test as base } from 'vitest'
+
+          const define = (name) =>
+            base.extend({
+              [name]: [
+                async ({}, use) => {
+                  await use(name)
+                  console.log('>> close ' + name)
+                },
+                { scope: '${scope}' },
+              ],
+            })
+
+          export const firstTest = define('first')
+          export const unusedTest = define('unused')
+          export const secondTest = define('second')
+          export const thirdTest = define('third')
+        `,
+        'basic.test.ts': `
+          import { describe } from 'vitest'
+          import { firstTest, secondTest, thirdTest } from './fixtures.ts'
+
+          describe('suite', () => {
+            thirdTest('third', ({ third }) => {})
+          })
+          firstTest('first', ({ first }) => {})
+          secondTest('second', ({ second }) => {})
+        `,
+      },
+      { isolate: false },
+    )
+
+    expect(stderr).toBe('')
+    expect(getLogs(stdout)).toMatchInlineSnapshot(`
+      ">> close third
+      >> close second
+      >> close first"
+    `)
+  },
+)
+
+test.each(['file', 'worker'])(
+  '%s fixture that opens after its test timed out is torn down',
+  async (scope) => {
+    const { stdout, errorTree } = await runInlineTests({
+      'basic.test.ts': `
+        import { test } from 'vitest'
+
+        const teardownStarted = Promise.withResolvers<void>()
+        const serverOpened = Promise.withResolvers<void>()
+
+        const withServer = test.extend<{ slow: string; server: string }>({
+          slow: [
+            async ({}, use) => {
+              await teardownStarted.promise
+              await use('slow')
+            },
+            { auto: true },
+          ],
+          server: [
+            async ({}, use) => {
+              console.log('>> open server')
+              serverOpened.resolve()
+              await use('server')
+              console.log('>> close server')
+            },
+            { scope: '${scope}' },
+          ],
+        })
+
+        const withDatabase = test.extend<{ database: string }>({
+          database: [
+            async ({}, use) => {
+              console.log('>> open database')
+              await use('database')
+              teardownStarted.resolve()
+              await serverOpened.promise
+              console.log('>> close database')
+            },
+            { scope: '${scope}' },
+          ],
+        })
+
+        withServer('times out', { timeout: 10 }, ({ server: _server }) => {})
+        withDatabase('passes', ({ database: _database }) => {})
+      `,
+    })
+
+    expect(getLogs(stdout)).toMatchInlineSnapshot(`
+      ">> open database
+      >> open server
+      >> close database
+      >> close server"
+    `)
+    expect(errorTree()).toMatchInlineSnapshot(`
+      {
+        "basic.test.ts": {
+          "passes": "passed",
+          "times out": [
+            "Test timed out in 10ms.
+      If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".",
+          ],
+        },
+      }
+    `)
+  },
+)
+
 test('every failed teardown of file fixtures of different test.extend calls is reported', async () => {
   const { errorTree } = await runInlineTests(serverAndClientFiles(true))
 

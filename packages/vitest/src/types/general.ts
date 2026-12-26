@@ -1,5 +1,7 @@
 import type { TestError } from '@vitest/utils'
 import type { FetchResult } from 'vite/module-runner'
+import type { SharedScript } from '../runtime/moduleRunner/scriptCache'
+import type { StoredScript } from './scripts'
 
 export type { ParsedStack, TestError } from '@vitest/utils'
 
@@ -77,6 +79,8 @@ export type VitestFetchResult = FetchResult & {
   moduleType?: ModuleType
   // the source map of `code` as a JSON string, `code` has no source map comment
   sourceMap?: string
+  /** @internal */
+  sharedScript?: SharedScript
 }
 
 export interface FetchCachedFileSystemResult {
@@ -87,6 +91,16 @@ export interface FetchCachedFileSystemResult {
   url: string
   invalidate: boolean
   moduleType?: ModuleType
+  /**
+   * The compiled script, `null` when no worker has stored it yet.
+   * @internal
+   */
+  script?: StoredScript | null
+}
+
+export interface WarmModules {
+  modules: FetchCachedFileSystemResult[]
+  externals: [url: string, result: FetchResult][]
 }
 
 // These need to be compatible with Tinyrainbow's bg-colors, and CSS's background-color

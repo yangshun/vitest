@@ -1,9 +1,10 @@
 import type { SerializedError } from '@vitest/utils'
 import type { Writable } from 'node:stream'
 import type { Test } from '../../runtime/runner/types'
+import type { UserConsoleLog } from '../../types/general'
 import type { Vitest } from '../core'
 import type { TestSpecification } from '../test-specification'
-import type { TestRunEndReason } from '../types/reporter'
+import type { Reporter, TestRunEndReason } from '../types/reporter'
 import type { TestCase, TestModule } from './reported-tasks'
 import c from 'tinyrainbow'
 import { BaseReporter } from './base'
@@ -14,12 +15,31 @@ interface Icon {
   color: (char: string) => string
 }
 
+// a reporter with one of these can print something between two dots
+const testEvents = [
+  'onTaskUpdate',
+  'onTestModuleQueued',
+  'onTestModuleCollected',
+  'onTestModuleStart',
+  'onTestModuleEnd',
+  'onTestSuiteReady',
+  'onTestSuiteResult',
+  'onTestCaseReady',
+  'onTestCaseResult',
+  'onTestCaseShrink',
+  'onHookStart',
+  'onHookEnd',
+] satisfies (keyof Reporter)[]
+
 type TestCaseState = ReturnType<TestCase['result']>['state']
 
 export class DotReporter extends BaseReporter {
   private renderer?: WindowRenderer
   private tests = new Map<Test['id'], TestCaseState>()
   private finishedTests = new Set<TestCase['id']>()
+  // finished tests that are not printed yet, used only on non-TTY
+  private pendingStates: TestCaseState[] = []
+  private canDelayDots = false
 
   onInit(ctx: Vitest): void {
     super.onInit(ctx)
@@ -40,6 +60,9 @@ export class DotReporter extends BaseReporter {
   onTestRunStart(_specifications: ReadonlyArray<TestSpecification>): void {
     super.onTestRunStart(_specifications)
 
+    this.canDelayDots = this.ctx.reporters.every(
+      (reporter) => reporter === this || !testEvents.some((event) => reporter[event]),
+    )
     this.renderer?.start()
   }
 
@@ -58,6 +81,7 @@ export class DotReporter extends BaseReporter {
       const finalLog = formatTests(Array.from(this.tests.values()))
       this.ctx.logger.log(finalLog)
     } else {
+      this.printPendingDots()
       this.ctx.logger.log()
     }
 
@@ -67,7 +91,15 @@ export class DotReporter extends BaseReporter {
     super.onTestRunEnd(testModules, unhandledErrors, reason)
   }
 
+  onUserConsoleLog(log: UserConsoleLog, taskState?: TestCaseState): void {
+    this.printPendingDots()
+    super.onUserConsoleLog(log, taskState)
+  }
+
   onTestModuleCollected(module: TestModule): void {
+    if (!this.isTTY) {
+      return
+    }
     for (const test of module.children.allTests()) {
       // Dot reporter marks pending tests as running
       this.onTestCaseReady(test)
@@ -75,7 +107,7 @@ export class DotReporter extends BaseReporter {
   }
 
   onTestCaseReady(test: TestCase): void {
-    if (this.finishedTests.has(test.id)) {
+    if (!this.isTTY || this.finishedTests.has(test.id)) {
       return
     }
     this.tests.set(test.id, test.result().state || 'run')
@@ -87,10 +119,20 @@ export class DotReporter extends BaseReporter {
 
     // On non-TTY the finished tests are printed immediately
     if (!this.isTTY && result !== 'pending') {
-      ;(this.ctx.logger.outputStream as Writable).write(formatTests([result]))
+      this.pendingStates.push(result)
+      if (!this.canDelayDots) {
+        this.printPendingDots()
+      } else if (this.pendingStates.length === 1) {
+        // the tests of a single update are reported synchronously, so they are printed together
+        queueMicrotask(() => this.printPendingDots())
+      }
     }
 
     super.onTestCaseResult(test)
+
+    if (!this.isTTY) {
+      return
+    }
 
     this.finishedTests.add(test.id)
     this.tests.set(test.id, result || 'skipped')
@@ -131,6 +173,13 @@ export class DotReporter extends BaseReporter {
 
     this.ctx.logger.log(formatTests(states))
     this.renderer?.schedule()
+  }
+
+  private printPendingDots() {
+    if (this.pendingStates.length) {
+      ;(this.ctx.logger.outputStream as Writable).write(formatTests(this.pendingStates))
+      this.pendingStates = []
+    }
   }
 
   private createSummary() {

@@ -21,9 +21,14 @@ import {
   ssrModuleExportsKey,
 } from 'vite/module-runner'
 import { Traces } from '../../utils/traces'
+import { isInspectorOpen } from '../inspector'
+import { importExternalFile } from './largePackageResolver'
 import { ModuleDebug } from './moduleDebug'
 
 const isWindows = process.platform === 'win32'
+
+// the code passed to `eval` can use `require` too
+const REQUIRE_REFERENCE_RE = /require|eval|\\u/
 
 // Compiled scripts of inlined modules, shared across vm contexts: vm pools
 // evaluate every module again in each fresh context, but the compiled script
@@ -65,6 +70,10 @@ export interface VitestModuleEvaluatorOptions {
   compiledFunctionArgumentsNames?: string[]
   compiledFunctionArgumentsValues?: unknown[]
   getterTracker?: GetterTracker
+  /**
+   * @internal
+   */
+  isInspectorOpen?: () => boolean
   /**
    * @internal
    */
@@ -160,7 +169,10 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
         {
           attributes: { 'code.file.path': file },
         },
-        () => (this.vm ? this.vm.externalModulesExecutor.import(file) : import(file)),
+        () =>
+          this.vm
+            ? this.vm.externalModulesExecutor.import(file)
+            : importExternalFile(filename, () => import(file)),
       )
       .finally(() => {
         this.options.moduleExecutionInfo?.set(filename, finishModuleExecutionInfo())
@@ -215,6 +227,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
 
   private _createCJSGlobals(
     context: ModuleRunnerContext,
+    code: string,
     module: Readonly<EvaluatedModuleNode>,
     span: Span,
   ) {
@@ -286,7 +299,11 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       },
     }
 
-    const require = this.createRequire(context[ssrImportMetaKey].url)
+    // most modules never use `require`, and creating it is slow
+    const require =
+      REQUIRE_REFERENCE_RE.test(code) || (this.options.isInspectorOpen ?? isInspectorOpen)()
+        ? this.createRequire(context[ssrImportMetaKey].url)
+        : undefined
 
     return {
       exports: cjsExports,
@@ -375,7 +392,7 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       (module.meta as VitestFetchResult | undefined)?.moduleType === 'cjs'
 
     if (injectCjsGlobals) {
-      const cjsGlobals = this._createCJSGlobals(context, module, span)
+      const cjsGlobals = this._createCJSGlobals(context, code, module, span)
       argumentsList.push('__filename', '__dirname', 'module', 'exports', 'require')
 
       argumentsValues.push(
@@ -437,10 +454,14 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
             wrappedCode,
             options,
           ).runInContext(this.vm.context)
-        : vm.runInThisContext(wrappedCode, options)
+        : this.runInThisContext(module, code, wrappedCode, options)
 
       // top-level `this` is the global object, as in a script
       await initModule.call(this.globalObject, ...argumentsValues)
+
+      // other modules read this object every time they use an import, and V8 reads
+      // an object without a prototype slowly until it is a prototype itself
+      Object.create(context[ssrModuleExportsKey])
     } catch (error: unknown) {
       if (!injectCjsGlobals) {
         throw enhanceMissingCjsGlobalsError(error)
@@ -451,6 +472,20 @@ export class VitestModuleEvaluator implements ModuleEvaluator {
       // because we rely on this behaviour in coverage-v8, for example
       this.options.moduleExecutionInfo?.set(options.filename, finishModuleExecutionInfo())
     }
+  }
+
+  private runInThisContext(
+    module: Readonly<EvaluatedModuleNode>,
+    code: string,
+    wrappedCode: string,
+    options: vm.ScriptOptions,
+  ) {
+    const sharedScript = (module.meta as VitestFetchResult | undefined)?.sharedScript
+    // the names of additional arguments can be different in other workers
+    if (!sharedScript || this.compiledFunctionArgumentsNames) {
+      return vm.runInThisContext(wrappedCode, options)
+    }
+    return sharedScript.compile(code, wrappedCode, options).runInThisContext()
   }
 
   private createRequire(url: string) {
@@ -578,7 +613,7 @@ export function getDefaultRequestStubs(context?: vm.Context): Record<string, any
   }
 }
 
-function exportAll(exports: any, sourceModule: any) {
+export function exportAll(exports: any, sourceModule: any, reserved: string[] = ['default']): void {
   // #1120 when a module exports itself it causes
   // call stack error
   if (exports === sourceModule) {
@@ -590,7 +625,7 @@ function exportAll(exports: any, sourceModule: any) {
   }
 
   for (const key in sourceModule) {
-    if (key !== 'default' && !(key in exports)) {
+    if (!reserved.includes(key) && !(key in exports)) {
       try {
         defineExport(exports, key, () => sourceModule[key])
       } catch {}
@@ -599,7 +634,7 @@ function exportAll(exports: any, sourceModule: any) {
 }
 
 // keep consistency with Vite on how exports are defined
-function defineExport(exports: any, key: string | symbol, value: () => any) {
+export function defineExport(exports: any, key: string | symbol, value: () => any): void {
   Object.defineProperty(exports, key, {
     enumerable: true,
     configurable: true,

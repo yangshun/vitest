@@ -1,5 +1,6 @@
 import type { SpanOptions } from '@opentelemetry/api'
-import type { ExpectStatic } from '@vitest/expect'
+import type { ExpectStatic, MatcherState } from '@vitest/expect'
+import type { SnapshotResult } from '@vitest/snapshot'
 import type { Traces } from '../../utils/traces'
 import type { Bench } from '../benchmark'
 import type { SerializedConfig } from '../config'
@@ -16,11 +17,11 @@ import type {
   VitestRunnerImportSource,
   VitestRunner as VitestTestRunner,
 } from '../runner/types'
-import { getOwnState, GLOBAL_EXPECT, setOwnState, setState } from '@vitest/expect'
+import { getOwnState, GLOBAL_EXPECT, setOwnState } from '@vitest/expect'
 import { processError } from '@vitest/utils/error'
 import { forkVitestRandom } from '@vitest/utils/random-source'
 import { normalize } from 'pathe'
-import { createExpect } from '../../integrations/chai/index'
+import { createExpect, createExpectState } from '../../integrations/chai/index'
 import { inject } from '../../integrations/inject'
 import { getSnapshotClient } from '../../integrations/snapshot/chai'
 import { setTaskFakeRandom, vi } from '../../integrations/vi'
@@ -74,7 +75,7 @@ export class TestRunner implements VitestTestRunner {
     this.workerState.getCurrentAttempt = getCurrentAttempt
     // vm pools downgrade worker-scoped fixtures to file scope
     if (this.pool !== 'vmThreads' && this.pool !== 'vmForks') {
-      this.workerState.onCleanup(TestFixtures.cleanupWorkerContexts)
+      this.workerState.onCleanup(TestFixtures.cleanupWorkerContexts, TestFixtures.hasWorkerCleanups)
     }
   }
 
@@ -137,7 +138,10 @@ export class TestRunner implements VitestTestRunner {
         suite.result!.errors.push(processError(new Error(message)))
         suite.result!.state = 'fail'
       }
-      await rpc().snapshotSaved(result)
+      if (hasSnapshots(result)) {
+        // the end of the test file is reported after it, so there is no need to wait
+        rpc().snapshotSaved(result)
+      }
     }
 
     if (hasOwnRandomFakes(suite)) {
@@ -226,7 +230,7 @@ export class TestRunner implements VitestTestRunner {
       (globalThis as any)[GLOBAL_EXPECT],
     )
     if (test.type === 'test' && test.context._local) {
-      setState(assertionState, test.context.expect)
+      Object.assign(test.context._expectState, assertionState)
     }
   }
 
@@ -305,7 +309,7 @@ export class TestRunner implements VitestTestRunner {
       isExpectingAssertions,
       isExpectingAssertionsError,
     } = test.context._local
-      ? test.context.expect.getState()
+      ? test.context._expectState
       : getOwnState((globalThis as any)[GLOBAL_EXPECT])
     if (expectedAssertionsNumber !== null && assertionCalls !== expectedAssertionsNumber) {
       throw expectedAssertionsNumberErrorGen!()
@@ -326,18 +330,26 @@ export class TestRunner implements VitestTestRunner {
         new Error('expected any number of assertion, but got none'),
       )
     }
+    // most tests use only the global `expect`, which needs the state but not `context.expect`
     let _expect: ExpectStatic | undefined
+    let _expectState: MatcherState | undefined
     Object.defineProperty(context, 'expect', {
       get() {
         if (!_expect) {
-          _expect = createExpect(context.task)
+          _expect = createExpect(context.task, context._expectState)
         }
         return _expect
       },
     })
+    Object.defineProperty(context, '_expectState', {
+      get() {
+        _expectState ??= createExpectState(context.task)
+        return _expectState
+      },
+    })
     Object.defineProperty(context, '_local', {
       get() {
-        return _expect != null
+        return _expectState != null
       },
     })
     let _bench: Bench | undefined
@@ -463,4 +475,16 @@ function getStartFakeRandom(
     return false
   }
   return config.fakeRandom.enableGlobally || undefined
+}
+
+function hasSnapshots(result: SnapshotResult): boolean {
+  return (
+    result.added +
+      result.matched +
+      result.unmatched +
+      result.updated +
+      result.unchecked +
+      result.uncheckedKeys.length >
+      0 || result.fileDeleted
+  )
 }

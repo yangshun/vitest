@@ -2,12 +2,8 @@ import type { Traces } from '../utils/traces'
 import type { SerializedConfig } from './config'
 import type { TestModuleRunner } from './moduleRunner/testModuleRunner'
 import type { FileSpecification } from './runner/types'
-import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { performance } from 'node:perf_hooks'
-import timers from 'node:timers'
-import timersPromises from 'node:timers/promises'
-import util from 'node:util'
 import { KNOWN_ASSET_TYPES } from '@vitest/utils/constants'
 import { setupChaiConfig } from '../integrations/chai/config'
 import { startCoverageInsideWorker, stopCoverageInsideWorker } from '../integrations/coverage'
@@ -17,6 +13,7 @@ import { collectDependencies, getEvaluatedImports } from '../utils/module-depend
 import { detectAsyncLeaks } from './detect-async-leaks'
 import { closeInspector } from './inspector'
 import { reportUnhandledError } from './moduleRunner/errorCatcher'
+import { createRequiredBuiltins } from './required-builtins'
 import { collectTests, startTests } from './runner/run'
 import { resolveTestRunner } from './runners'
 import { setupCommonEnv } from './setup-common'
@@ -62,13 +59,7 @@ export async function run(
   }
 
   // @ts-expect-error not typed global for patched timers and random functions
-  globalThis.__vitest_required__ = {
-    util,
-    timers,
-    timersPromises,
-    crypto,
-    syncBuiltinESMExports,
-  }
+  globalThis.__vitest_required__ = createRequiredBuiltins(syncBuiltinESMExports)
 
   await traces.$('vitest.runtime.coverage.start', () =>
     startCoverageInsideWorker(config.coverage, moduleRunner, { isolate: false }),

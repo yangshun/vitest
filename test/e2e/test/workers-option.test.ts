@@ -1,13 +1,15 @@
-import { describe, expect, test, vi } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import * as testUtils from '#test-utils'
 import {
   getDefaultMaxWorkers,
   resolveMaxWorkers,
 } from '../../../packages/vitest/src/utils/workers.js'
 
+const cores = vi.hoisted(() => ({ count: 10 }))
+
 vi.mock(import('node:os'), async (importOriginal) => {
   const os = await importOriginal()
-  const availableParallelism = () => 10
+  const availableParallelism = () => cores.count
   return { ...os, availableParallelism, default: { ...os.default, availableParallelism } }
 })
 
@@ -32,6 +34,19 @@ describe('workers util', () => {
   test('default leaves one core free, half in watch mode', () => {
     expect(getDefaultMaxWorkers(false)).toBe(9)
     expect(getDefaultMaxWorkers(true)).toBe(5)
+  })
+
+  test.for([
+    [1, 1],
+    [2, 2],
+    [3, 2],
+    [4, 3],
+  ])('default with %i cores is %i', ([count, expected]) => {
+    onTestFinished(() => {
+      cores.count = 10
+    })
+    cores.count = count
+    expect(getDefaultMaxWorkers(false)).toBe(expected)
   })
 })
 

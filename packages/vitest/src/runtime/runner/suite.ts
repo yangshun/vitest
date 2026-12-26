@@ -1,3 +1,4 @@
+import type { ParsedStack } from '@vitest/utils'
 import type { InspectOptions } from '@vitest/utils/display'
 import type { UserFixtures } from './fixture'
 import type {
@@ -191,6 +192,9 @@ export const it: TestAPI = test
 let runner: VitestRunner
 let defaultSuite: SuiteCollector
 let currentTestFilepath: string
+// The cases of one `.each` or `.for` call are all defined at the same place,
+// so they share the stack trace of the first case
+let casesStackTrace: { error?: Error; frame?: ParsedStack } | undefined
 
 function assert(condition: any, message: string) {
   if (!condition) {
@@ -434,10 +438,16 @@ function createSuiteCollector(
     })
     setTestFixture(context, options.fixtures ?? new TestFixtures())
 
-    const limit = Error.stackTraceLimit
-    Error.stackTraceLimit = 10
-    const stackTraceError = new Error('STACK_TRACE_ERROR')
-    Error.stackTraceLimit = limit
+    let stackTraceError = casesStackTrace?.error
+    if (!stackTraceError) {
+      const limit = Error.stackTraceLimit
+      Error.stackTraceLimit = 10
+      stackTraceError = new Error('STACK_TRACE_ERROR')
+      Error.stackTraceLimit = limit
+      if (casesStackTrace) {
+        casesStackTrace.error = stackTraceError
+      }
+    }
 
     if (handler) {
       setFn(
@@ -456,8 +466,12 @@ function createSuiteCollector(
     }
 
     if (runner.config.includeTaskLocation) {
-      const stack = findTestFileStackTrace(currentTestFilepath, stackTraceError)
+      const stack =
+        casesStackTrace?.frame ?? findTestFileStackTrace(currentTestFilepath, stackTraceError)
       if (stack) {
+        if (casesStackTrace) {
+          casesStackTrace.frame = stack
+        }
         task.location = {
           line: stack.line,
           column: stack.column,
@@ -538,7 +552,8 @@ function createSuiteCollector(
       tags: unique([...(parentTask?.tags || []), ...suiteTags]),
     }
 
-    if (runner && includeLocation && runner.config.includeTaskLocation) {
+    // the default suite is not defined in the test file
+    if (runner && defaultSuite && includeLocation && runner.config.includeTaskLocation) {
       const limit = Error.stackTraceLimit
       Error.stackTraceLimit = 15
       const error = new Error('stacktrace')
@@ -765,6 +780,11 @@ function createSuite() {
 }
 
 export function createTaskCollector(fn: (...args: any[]) => any): TestAPI {
+  // a custom collector can define several tests for one case, each at its own place
+  return createCollector(fn, false)
+}
+
+function createCollector(fn: (...args: any[]) => any, sharesStackTrace: boolean): TestAPI {
   const taskFn = fn as any
 
   taskFn.each = function <T>(this: TestAPI, cases: ReadonlyArray<T>, ...args: any[]) {
@@ -788,35 +808,40 @@ export function createTaskCollector(fn: (...args: any[]) => any): TestAPI {
 
       const fnFirst = typeof optionsOrFn === 'function'
 
-      cases.forEach((i, idx) => {
-        const items = Array.isArray(i) ? i : [i]
+      casesStackTrace = sharesStackTrace ? {} : undefined
+      try {
+        cases.forEach((i, idx) => {
+          const items = Array.isArray(i) ? i : [i]
 
-        if (fnFirst) {
-          if (arrayOnlyCases) {
-            test(
-              formatTitle(_name, items, idx),
-              handler ? () => handler(...items) : undefined,
-              options.timeout,
-            )
+          if (fnFirst) {
+            if (arrayOnlyCases) {
+              test(
+                formatTitle(_name, items, idx),
+                handler ? () => handler(...items) : undefined,
+                options.timeout,
+              )
+            } else {
+              test(
+                formatTitle(_name, items, idx),
+                handler ? () => handler(i) : undefined,
+                options.timeout,
+              )
+            }
           } else {
-            test(
-              formatTitle(_name, items, idx),
-              handler ? () => handler(i) : undefined,
-              options.timeout,
-            )
+            if (arrayOnlyCases) {
+              test(
+                formatTitle(_name, items, idx),
+                options,
+                handler ? () => handler(...items) : undefined,
+              )
+            } else {
+              test(formatTitle(_name, items, idx), options, handler ? () => handler(i) : undefined)
+            }
           }
-        } else {
-          if (arrayOnlyCases) {
-            test(
-              formatTitle(_name, items, idx),
-              options,
-              handler ? () => handler(...items) : undefined,
-            )
-          } else {
-            test(formatTitle(_name, items, idx), options, handler ? () => handler(i) : undefined)
-          }
-        }
-      })
+        })
+      } finally {
+        casesStackTrace = undefined
+      }
 
       context.setContext('each', undefined)
     }
@@ -837,14 +862,19 @@ export function createTaskCollector(fn: (...args: any[]) => any): TestAPI {
     ) => {
       const _name = formatName(name)
       const { options, handler } = parseArguments(optionsOrFn, fnOrOptions)
-      cases.forEach((item, idx) => {
-        // monkey-patch handler to allow parsing fixture
-        const handlerWrapper = handler ? (ctx: any) => handler(item, ctx) : undefined
-        if (handlerWrapper) {
-          configureProps(handlerWrapper, { index: 1, original: handler })
-        }
-        test(formatTitle(_name, toArray(item), idx), options, handlerWrapper)
-      })
+      casesStackTrace = sharesStackTrace ? {} : undefined
+      try {
+        cases.forEach((item, idx) => {
+          // monkey-patch handler to allow parsing fixture
+          const handlerWrapper = handler ? (ctx: any) => handler(item, ctx) : undefined
+          if (handlerWrapper) {
+            configureProps(handlerWrapper, { index: 1, original: handler })
+          }
+          test(formatTitle(_name, toArray(item), idx), options, handlerWrapper)
+        })
+      } finally {
+        casesStackTrace = undefined
+      }
     }
   }
 
@@ -960,13 +990,14 @@ export function createTaskCollector(fn: (...args: any[]) => any): TestAPI {
     const userFixtures = parseBuilderFixtures(fixturesOrName, optionsOrFn, maybeFn)
     const fixtures = getChainableContext(this).getFixtures().extend(runner, userFixtures)
 
-    const _test = createTest(function (
+    const _test = createCollector(function (
+      this: InternalTestContext,
       name: string | Function,
       optionsOrFn?: TestOptions | TestFunction,
       optionsOrTest?: number | TestFunction,
     ) {
       fn.call(this, formatName(name), optionsOrFn, optionsOrTest)
-    })
+    }, sharesStackTrace)
     getChainableContext(_test).mergeContext({ fixtures })
 
     return _test
@@ -996,7 +1027,7 @@ function createTest(
     optionsOrTest?: number | TestFunction,
   ) => void,
 ) {
-  return createTaskCollector(fn) as TestAPI
+  return createCollector(fn, true)
 }
 
 function formatName(name: string | Function) {

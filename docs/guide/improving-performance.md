@@ -153,11 +153,17 @@ Vitest supports Node's [on-disk compile cache](https://nodejs.org/api/cli.html#n
 NODE_COMPILE_CACHE=node_modules/.cache/node-compile-cache vitest
 ```
 
-The first run with an empty directory pays for serializing the compiled modules, so set `NODE_COMPILE_CACHE` only when the directory survives between runs: local runs, or CI pipelines that cache the directory. `NODE_DISABLE_COMPILE_CACHE=1` disables the cache entirely, taking precedence over `NODE_COMPILE_CACHE`.
+The first run with an empty directory pays for serializing the compiled modules, so set `NODE_COMPILE_CACHE` yourself only when the directory survives between runs: local runs, or CI pipelines that cache the directory. `NODE_DISABLE_COMPILE_CACHE=1` disables the cache entirely, taking precedence over `NODE_COMPILE_CACHE`.
 
-On Linux, if you do not set `NODE_COMPILE_CACHE`, Vitest turns on a temporary compile cache for isolated `forks` workers when a project runs at least 10 times as many test files as [`maxWorkers`](/config/maxworkers). Each test file runs in a new process, so later processes reuse the code that earlier processes compiled. Vitest deletes this cache when it exits. Set `NODE_DISABLE_COMPILE_CACHE=1` to turn it off. On macOS and Windows, writing many small cache files can make a run slower, so Vitest does not do this there.
+On Linux, if you do not set `NODE_COMPILE_CACHE`, Vitest turns on the compile cache for isolated `forks` and `threads` workers. It is stored in the `compile-cache` folder next to the modules of [`fsModuleCache`](/config/fsmodulecache), so later runs reuse it. Vitest removes it when the lockfile changes or when you run `vitest --clearCache`. The very first run writes it only if it has at least 4 times as many test files as [`maxWorkers`](/config/maxworkers), counted over all projects that share the cache, because writing it takes longer than it saves in a small run. If `fsModuleCache` is disabled, the same rule applies to every run, and Vitest deletes the compile cache when it exits. Set `NODE_DISABLE_COMPILE_CACHE=1` to turn it off. On macOS and Windows, writing many small cache files can make a run slower, so Vitest does not do this there.
+
+Vitest does not add your own source files to this cache. Instead, when several test files import the same module, isolated `forks` and `threads` workers share its compiled code through a few files in a temporary directory. Vitest deletes these files when it exits. `NODE_DISABLE_COMPILE_CACHE=1` turns this off too.
+
+The `vitest` command also turns on the compile cache for its own process, on every platform. This happens before Vitest reads your config, so if you do not set `NODE_COMPILE_CACHE`, these files are stored in the default place of Node.js, like the ones of Vite's own command: the `node-compile-cache` folder in the temporary directory of the system. `vitest --clearCache` does not remove them. `NODE_DISABLE_COMPILE_CACHE=1` turns this cache off too.
 
 Note that Vitest automatically disables the compile cache in workers when the `v8` coverage provider is enabled — V8 serializes cached scripts without the source positions that precise coverage relies on.
+
+With `environment: 'jsdom'`, Vitest also keeps the source and the compiled code of `jsdom` in a single file, in the `environment-cache` folder next to `compile-cache`. `forks` and `threads` workers load it on all platforms, also with coverage. Vitest checks the file against the installed package before every run, and `require('jsdom')` in a test still returns the same module. Vitest does not use it if you set `NODE_COMPILE_CACHE` or `NODE_DISABLE_COMPILE_CACHE`, or if the workers start with options like `--import`, `--require` or `--inspect`.
 
 ## Pool
 

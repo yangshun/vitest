@@ -329,10 +329,13 @@ export class BaseCoverageProvider {
   }
 
   async readCoverageFiles<CoverageType>({
+    isRead,
     onFileRead,
     onFinished,
     onDebug,
   }: {
+    /** Return `true` if these results are already read, `onFileRead` is not called for them */
+    isRead?: (projectName: string | symbol, environment: string, filenames: string[]) => boolean
     /** Callback invoked with a single coverage result */
     onFileRead: (data: CoverageType) => void
     /** Callback invoked once all results of a project for specific transform mode are read */
@@ -348,6 +351,11 @@ export class BaseCoverageProvider {
       ) as Entries<typeof coveragePerProject>) {
         const filenames = Object.values(coverageByTestfiles)
         const project = this.ctx.getProjectByName(projectName as string)
+
+        if (isRead?.(projectName, environment, filenames)) {
+          await onFinished(project, environment)
+          continue
+        }
 
         for (const chunk of this.toSlices(filenames, this.options.processingConcurrency)) {
           if (onDebug.enabled) {

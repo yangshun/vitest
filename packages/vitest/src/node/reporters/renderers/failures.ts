@@ -44,6 +44,7 @@ export function getShownError(group: ErrorGroup, replaySeed: string | undefined)
 
 export function groupTaskErrors(tasks: Task[]): ErrorGroup[] {
   const groups: ErrorGroup[] = []
+  const groupsByStack = new Map<string, ErrorGroup[]>()
 
   for (const task of tasks) {
     // Merge identical errors
@@ -51,7 +52,9 @@ export function groupTaskErrors(tasks: Task[]): ErrorGroup[] {
       let previous: ErrorGroup | undefined
 
       if (error.stack) {
-        previous = groups.find((item) => {
+        // only a failure with a seed can belong to a group with another stack
+        const candidates = isSeededFailure(task, attempt) ? groups : groupsByStack.get(error.stack)
+        previous = candidates?.find((item) => {
           if (item.error.stack !== error.stack || item.error.diff !== error.diff) {
             // other seeds of a test often fail at the same place with other values
             return isSameFailureWithOtherSeed(item, { task, attempt, error })
@@ -76,7 +79,16 @@ export function groupTaskErrors(tasks: Task[]): ErrorGroup[] {
           previous.otherMessages = true
         }
       } else {
-        groups.push({ error, sources: [{ task, attempt, error }] })
+        const group: ErrorGroup = { error, sources: [{ task, attempt, error }] }
+        groups.push(group)
+        if (error.stack) {
+          const sameStack = groupsByStack.get(error.stack)
+          if (sameStack) {
+            sameStack.push(group)
+          } else {
+            groupsByStack.set(error.stack, [group])
+          }
+        }
       }
     }
   }
@@ -91,13 +103,17 @@ interface ErrorSource {
   error: TestError
 }
 
+function isSeededFailure(task: Task, attempt: TaskResultAttempt | undefined): boolean {
+  return task.type === 'test' && !!task.result?.repeats && !!attempt?.seed
+}
+
 // Seeds of a test with repeats that fail at the same place are a single failure. The runs of a single seed
 // stay apart when their errors differ: then the seed does not reproduce the failure.
 function isSameFailureWithOtherSeed(
   failure: { error: TestError; sources: ErrorSource[] },
   { task, attempt, error }: ErrorSource,
 ): boolean {
-  if (task.type !== 'test' || !task.result?.repeats || !attempt?.seed) {
+  if (!attempt || !isSeededFailure(task, attempt)) {
     return false
   }
   const location = getErrorLocation(error)

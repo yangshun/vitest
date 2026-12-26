@@ -8,8 +8,11 @@ import Module from 'node:module'
 import { measureMemory } from 'node:vm'
 import { serializeError } from '@vitest/utils/error'
 import { disableDefaultColors } from 'tinyrainbow'
+import { writeJsdomCache } from '../../integrations/env/jsdomCache'
+import { preloadEnvironment } from '../../integrations/env/preload'
 import { Traces } from '../../utils/traces'
 import * as listeners from '../listeners'
+import { writeScripts } from '../moduleRunner/scriptCache'
 import { createRuntimeRpc } from '../rpc'
 import * as entrypoint from '../worker'
 
@@ -47,6 +50,7 @@ interface Options extends VitestWorker {
 
 const __vitest_worker_response__ = true
 const memoryUsage = process.memoryUsage.bind(process)
+const getActiveResources = process.getActiveResourcesInfo?.bind(process)
 let reportMemory = false
 let memoryLimit: number | null = null
 // The previous file's GC left at most half of memoryLimit free.
@@ -114,6 +118,11 @@ function flushStdio(): Promise<unknown> {
   return Promise.all(streams.map((stream) => flush(stream)))
 }
 
+// the next test file can need the same port, database or folder
+function hasOpenResources(): boolean {
+  return listeners.needsCleanup() || !!getActiveResources?.().includes('TCPServerWrap')
+}
+
 let traces!: Traces
 
 /** @experimental */
@@ -141,6 +150,11 @@ export function init(worker: Options): void {
     }
 
     switch (message.type) {
+      case 'preload': {
+        preloadEnvironment(message.environment, message.jsdomCache)
+        break
+      }
+
       case 'start': {
         process.env.VITEST_POOL_ID = String(message.poolId)
         process.env.VITEST_WORKER_ID = String(message.workerId)
@@ -238,6 +252,7 @@ export function init(worker: Options): void {
             __vitest_worker_response__,
             error,
             usedMemory: await getUsedMemory(),
+            hasOpenResources: hasOpenResources(),
           })
         } finally {
           runPromise = undefined
@@ -325,6 +340,7 @@ export function init(worker: Options): void {
           try {
             Module.flushCompileCache?.()
           } catch {}
+          return message.writeScripts && writeScripts(message.writeScripts)
         }
 
         try {
@@ -337,18 +353,24 @@ export function init(worker: Options): void {
           })
 
           await traces.finish()
+          await writeJsdomCache()
 
-          persistCompileCache()
+          const writtenScripts = persistCompileCache()
 
           await flushStdio()
 
-          send({ type: 'stopped', error, __vitest_worker_response__ })
+          send({ type: 'stopped', error, writtenScripts, __vitest_worker_response__ })
         } catch (error) {
-          persistCompileCache()
+          const writtenScripts = persistCompileCache()
 
           await flushStdio()
 
-          send({ type: 'stopped', error: serializeError(error), __vitest_worker_response__ })
+          send({
+            type: 'stopped',
+            error: serializeError(error),
+            writtenScripts,
+            __vitest_worker_response__,
+          })
         }
 
         worker.teardown?.()

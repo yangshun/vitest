@@ -139,6 +139,10 @@ function updateSuiteHookState(
   if (suiteHooks) {
     suiteHooks[name] = state
 
+    if (runner._reportsHooks === false) {
+      return
+    }
+
     let event: TaskUpdateEvent = state === 'run' ? 'before-hook-start' : 'before-hook-end'
 
     if (name === 'afterAll' || name === 'afterEach') {

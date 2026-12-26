@@ -24,8 +24,7 @@ export interface Environment {
   viteEnvironment?: 'client' | 'ssr' | ({} & string)
   /**
    * Let the server transform the test file's import graph while `setupVM`
-   * runs. Only worth it when `setupVM` is slow (jsdom, happy-dom): otherwise
-   * the transforms compete with the worker's own module requests.
+   * runs, before the worker requests its modules one by one.
    *
    * @default `true`
    */

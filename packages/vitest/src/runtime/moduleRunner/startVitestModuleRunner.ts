@@ -4,7 +4,7 @@ import type { FetchCachedFileSystemResult, ResolveFunctionResult } from '../../t
 import type { WorkerGlobalState } from '../../types/worker'
 import type { Traces } from '../../utils/traces'
 import type { ExternalModulesExecutor } from '../external-executor'
-import type { CreateImportMeta } from './moduleRunner'
+import type { CreateImportMeta, WarmModule } from './moduleRunner'
 import fs from 'node:fs'
 import { isBrowserExternal, isBuiltin, toBuiltin } from '../../utils/modules'
 import { splitSourceMap } from '../../utils/moduleSourceMap'
@@ -14,6 +14,7 @@ import { getCachedVitestImport } from './cachedResolver'
 import { unwrapId, VitestModuleEvaluator } from './moduleEvaluator'
 import { VitestMocker } from './moduleMocker'
 import { VitestModuleRunner } from './moduleRunner'
+import { readStoredModule, SharedScript } from './scriptCache'
 import { injectQuery, removeQuery, toModuleNotFoundError } from './utils'
 
 const { readFileSync } = fs
@@ -80,13 +81,18 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
 
   const moduleFiles = vm ? vmModuleFiles : undefined
 
-  const withModuleCode = (result: FetchCachedFileSystemResult) => {
+  const withModuleCode = (result: FetchCachedFileSystemResult): WarmModule => {
+    const storedModule = readStoredModule(result)
+    if (storedModule) {
+      return Object.assign(storedModule, result)
+    }
     let content = moduleFiles?.get(result.tmp)
     if (!content) {
       content = splitSourceMap(readFileSync(result.tmp, 'utf-8'))
       moduleFiles?.set(result.tmp, content)
     }
-    return { ...content, ...result }
+    const sharedScript = result.script === null ? new SharedScript(result.tmp, content) : undefined
+    return { ...content, ...result, sharedScript }
   }
 
   // A fresh worker pays one sequential `fetch` round-trip per module in its
@@ -97,8 +103,9 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
   // for the runner's lifetime is safe because a worker doesn't outlive a run,
   // and the scheduled rerun picks up a file edited during a run.
   let warmModules:
-    | Promise<Record<string, FetchResult | FetchCachedFileSystemResult> | null>
+    | Promise<Map<string, FetchResult | FetchCachedFileSystemResult> | null>
     | undefined
+  let loadedWarmModules: Map<string, FetchResult | FetchCachedFileSystemResult> | undefined
 
   function fetchWarmModules() {
     warmModules ??= rpc()
@@ -106,9 +113,41 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
         environment(),
         state().ctx.files.map((file) => file.filepath),
       )
+      .then(({ modules, externals }) => {
+        const warm = new Map<string, FetchResult | FetchCachedFileSystemResult>(externals)
+        for (const module of modules) {
+          warm.set(module.url, module)
+          warm.set(module.id, module)
+        }
+        loadedWarmModules = warm
+        return warm
+      })
       // if the snapshot cannot be fetched, fall back to per-module fetches
       .catch(() => null)
     return warmModules
+  }
+
+  // a debugger attached to the main process can attach to worker threads too
+  const hasInspector = () => !!state().config.inspector.openInMainProcess || isInspectorOpen()
+
+  // everything that `fetchModule` treats in a special way is left to it
+  function readWarmModule(url: string): WarmModule | undefined {
+    const warmResult = loadedWarmModules?.get(url)
+    if (
+      !warmResult ||
+      !('tmp' in warmResult) ||
+      url[0] !== '/' ||
+      url !== unwrapId(url) ||
+      hasInspector() ||
+      getCachedVitestImport(url, state().config.root)
+    ) {
+      return
+    }
+    try {
+      return withModuleCode(warmResult)
+    } catch {
+      // the tmp file is gone — fall back to a live fetch
+    }
   }
 
   // setup files are re-evaluated before every test file, so a reused worker
@@ -151,6 +190,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
         getCurrentTestFilepath: () => state().filepath,
         getEnvironmentName: environment,
         getterTracker: state().getterTracker,
+        isInspectorOpen: hasInspector,
       },
       vm,
     )
@@ -163,8 +203,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
     mocker: options.mocker,
     transport: {
       get inlineSourceMap() {
-        // a debugger attached to the main process can attach to worker threads too
-        return state().config.inspector.openInMainProcess || isInspectorOpen()
+        return hasInspector()
       },
       async fetchModule(id, importer, options) {
         const resolvingModules = state().resolvingModules
@@ -238,15 +277,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
           // actually covers the file's transitive dependencies
           if (importer != null) {
             const warm = await trackFetchTime(fetchWarmModules())
-            // the null prototype is not preserved by the IPC serialization, so
-            // ids like "constructor" must not fall through to Object.prototype
-            const warmResult =
-              warm &&
-              (Object.hasOwn(warm, id)
-                ? warm[id]
-                : Object.hasOwn(warm, rawId)
-                  ? warm[rawId]
-                  : undefined)
+            const warmResult = warm?.get(id) ?? warm?.get(rawId)
             if (warmResult) {
               if ('tmp' in warmResult) {
                 try {
@@ -261,13 +292,18 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
           }
 
           const otelCarrier = traces?.getContextCarrier()
-          const result = await trackFetchTime(
-            rpc().fetch(id, importer, environment(), options, otelCarrier),
-          )
+          const fetchModule = () =>
+            trackFetchTime(rpc().fetch(id, importer, environment(), options, otelCarrier))
+          let result = await fetchModule()
           if ('cached' in result) {
-            return withModuleCode(result)
+            try {
+              return withModuleCode(result)
+            } catch {
+              // another process removed the cache, so the server has to transform the module again
+              result = await fetchModule()
+            }
           }
-          return result
+          return 'cached' in result ? withModuleCode(result) : result
         } catch (cause: any) {
           throw toModuleNotFoundError(cause, id, importer)
         } finally {
@@ -279,6 +315,7 @@ export function startVitestModuleRunner(options: ContextModuleRunnerOptions): Vi
     getWorkerState: state,
     vm,
     createImportMeta: options.createImportMeta,
+    readWarmModule,
   })
 
   return moduleRunner

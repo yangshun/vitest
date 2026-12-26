@@ -85,6 +85,11 @@ export class DefaultReporter extends BaseReporter {
     this.summary?.onTestCaseResult(test)
   }
 
+  /** @internal */
+  _showsHooks(): boolean {
+    return !!this.summary?._showsHooks()
+  }
+
   onHookStart(hook: ReportedHookContext): void {
     this.summary?.onHookStart(hook)
   }

@@ -175,6 +175,12 @@ export class SummaryReporter implements Reporter {
     step.onFinish = () => clearTimeout(timeout)
   }
 
+  /** @internal */
+  _showsHooks(): boolean {
+    // `onInit` can still be missing if a custom reporter overrides it
+    return this.options?.verbose !== false
+  }
+
   onHookStart(options: ReportedHookContext): void {
     const stats = this.getStepStats(options.entity)
 

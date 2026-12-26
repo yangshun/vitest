@@ -66,6 +66,7 @@ export async function resolveTestRunner(
 
   // patch some methods, so custom runners don't need to call RPC
   const originalOnTaskUpdate = testRunner.onTaskUpdate
+  testRunner._reportsHooks = config.reportsHooks || !!originalOnTaskUpdate
   testRunner.onTaskUpdate = async (task, events) => {
     const p = rpc().onTaskUpdate(task, events)
     await originalOnTaskUpdate?.call(testRunner, task, events)

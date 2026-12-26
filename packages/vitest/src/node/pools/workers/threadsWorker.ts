@@ -1,8 +1,10 @@
 import type { Writable } from 'node:stream'
 import type { PoolOptions, PoolWorker, WorkerRequest } from '../types'
 import { resolve } from 'node:path'
+import { setFlagsFromString } from 'node:v8'
 import { Worker } from 'node:worker_threads'
-import { streamFlushed } from './utils'
+import { YOUNG_GENERATION_FLAG } from '../../../runtime/utils'
+import { shouldResizeYoungGeneration, streamFlushed } from './utils'
 
 /** @experimental */
 export class ThreadsPoolWorker implements PoolWorker {
@@ -11,6 +13,7 @@ export class ThreadsPoolWorker implements PoolWorker {
   protected readonly entrypoint: string
   protected execArgv: string[]
   protected env: Partial<NodeJS.ProcessEnv>
+  private readonly resizeYoungGeneration: boolean
 
   private _thread?: Worker
   private stdout: NodeJS.WriteStream | Writable
@@ -19,6 +22,7 @@ export class ThreadsPoolWorker implements PoolWorker {
   constructor(options: PoolOptions) {
     this.execArgv = options.execArgv
     this.env = options.env
+    this.resizeYoungGeneration = shouldResizeYoungGeneration(options)
     this.stdout = options.project.vitest.logger.outputStream
     this.stderr = options.project.vitest.logger.errorStream
 
@@ -39,6 +43,11 @@ export class ThreadsPoolWorker implements PoolWorker {
   }
 
   async start(): Promise<void> {
+    if (this.name === 'threads' && this.resizeYoungGeneration) {
+      // Node doesn't accept the flag in `execArgv` of a thread
+      setFlagsFromString(YOUNG_GENERATION_FLAG)
+    }
+
     // This can be called multiple times if the runtime is shared.
     this._thread ||= new Worker(this.entrypoint, {
       env: this.env,

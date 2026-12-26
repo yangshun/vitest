@@ -1,4 +1,6 @@
 import type { Context, Span } from '@opentelemetry/api'
+import type { JsdomCacheRequest } from '../../integrations/env/jsdomCache'
+import type { WriteScriptsRequest, WrittenScript } from '../../types/scripts'
 import type {
   ContextTestEnvironment,
   WorkerExecuteContext,
@@ -21,6 +23,8 @@ export interface PoolOptions {
   environment: ContextTestEnvironment
   execArgv: string[]
   env: Partial<NodeJS.ProcessEnv>
+  /** @internal */
+  getJsdomCache?: () => JsdomCacheRequest | undefined
 }
 
 export interface PoolWorker {
@@ -60,6 +64,9 @@ export interface PoolTask {
   execArgv: string[]
   context: WorkerExecuteContext
   memoryLimit: number | null
+  // called when the worker starts, so it can use a cache written during the run
+  /** @internal */
+  getJsdomCache?: () => JsdomCacheRequest | undefined
 }
 
 export interface PoolRunnerOTEL {
@@ -87,8 +94,15 @@ export type WorkerRequest = { __vitest_worker_request__: true } & (
       }
     }
   | {
+      type: 'preload'
+      environment: string
+      jsdomCache?: JsdomCacheRequest
+    }
+  | {
       type: 'stop'
       otelCarrier?: OTELCarrier
+      /** @internal */
+      writeScripts?: WriteScriptsRequest
     }
   | {
       type: 'run'
@@ -105,6 +119,16 @@ export type WorkerRequest = { __vitest_worker_request__: true } & (
 
 export type WorkerResponse = { __vitest_worker_response__: true } & (
   | { type: 'started'; error?: unknown }
-  | { type: 'stopped'; error?: unknown }
-  | { type: 'testfileFinished'; usedMemory?: number; error?: unknown }
+  | {
+      type: 'stopped'
+      error?: unknown
+      /** @internal */
+      writtenScripts?: (WrittenScript | null)[]
+    }
+  | {
+      type: 'testfileFinished'
+      usedMemory?: number
+      hasOpenResources?: boolean
+      error?: unknown
+    }
 )

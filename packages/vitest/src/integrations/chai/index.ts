@@ -9,7 +9,7 @@ import {
   getOwnState,
   getState,
   GLOBAL_EXPECT,
-  setOwnState,
+  MATCHERS_OBJECT,
   setState,
 } from '@vitest/expect'
 import { recordSometimes } from '../../runtime/runner/sometimes'
@@ -19,10 +19,35 @@ import { benchMatchers } from './bench'
 import { createExpectPoll } from './poll'
 import './setup'
 
-export function createExpect(test?: Test | TaskPopulated): ExpectStatic {
+/**
+ * Creates the matcher state of a single `expect`. The state is also its own key in the state
+ * registry, so the global `expect` can use the state of a test that has no `context.expect` yet.
+ */
+export function createExpectState(test?: Test | TaskPopulated): MatcherState {
+  const globalState = getOwnState((globalThis as any)[GLOBAL_EXPECT]) || {}
+  const state = {
+    // this should also add "snapshotState" that is added conditionally
+    ...globalState,
+    assertionCalls: 0,
+    isExpectingAssertions: false,
+    isExpectingAssertionsError: null,
+    expectedAssertionsNumber: null,
+    expectedAssertionsNumberErrorGen: null,
+    get testPath() {
+      return getWorkerState().filepath
+    },
+    currentTestName: test ? (test.fullTestName ?? '') : globalState.currentTestName,
+  } as MatcherState
+  ;(globalThis as any)[MATCHERS_OBJECT].set(state, state)
+  return state
+}
+
+export function createExpect(
+  test?: Test | TaskPopulated,
+  state: MatcherState = createExpectState(test),
+): ExpectStatic {
   const expect = ((value: any, message?: string): Assertion => {
-    const { assertionCalls } = expect.getState()
-    expect.setState({ assertionCalls: assertionCalls + 1 })
+    expect.getState().assertionCalls++
     const assert = chai.expect(value, message) as unknown as Assertion
     const _test = test || getCurrentTest()
     if (_test) {
@@ -38,25 +63,7 @@ export function createExpect(test?: Test | TaskPopulated): ExpectStatic {
   expect.getState = () => getState<MatcherState>(expect)
   expect.setState = (state) => setState(state as Partial<MatcherState>, expect)
 
-  // @ts-expect-error global is not typed
-  const globalState = getOwnState(globalThis[GLOBAL_EXPECT]) || {}
-
-  setOwnState<MatcherState>(
-    {
-      // this should also add "snapshotState" that is added conditionally
-      ...globalState,
-      assertionCalls: 0,
-      isExpectingAssertions: false,
-      isExpectingAssertionsError: null,
-      expectedAssertionsNumber: null,
-      expectedAssertionsNumberErrorGen: null,
-      get testPath() {
-        return getWorkerState().filepath
-      },
-      currentTestName: test ? (test.fullTestName ?? '') : globalState.currentTestName,
-    },
-    expect,
-  )
+  ;(globalThis as any)[MATCHERS_OBJECT].set(expect, state)
 
   expect.assert = chai.assert
   // @ts-expect-error untyped
@@ -132,9 +139,11 @@ Object.defineProperty(globalThis, GLOBAL_EXPECT, {
 })
 
 Object.defineProperty(globalThis, EXPECT_STATE_TARGET, {
-  // the global expect keeps its state on the current test's own expect
-  value: (expect: ExpectStatic) =>
-    expect === globalExpect ? getCurrentTest()?.context.expect : undefined,
+  // the global expect shares its state with the current test's own expect
+  value: (expect: ExpectStatic) => {
+    const context = expect === globalExpect ? getCurrentTest()?.context : undefined
+    return context?._expectState ?? context?.expect
+  },
   writable: true,
   configurable: true,
 })

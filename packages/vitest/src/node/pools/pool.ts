@@ -3,7 +3,10 @@ import type { ContextTestEnvironment } from '../../types/worker'
 import type { Logger } from '../logger'
 import type { StateManager } from '../state'
 import type { PoolOptions, PoolTask, WorkerResponse } from './types'
-import { PoolRunner } from './poolRunner'
+import { setTimeout as delay } from 'node:timers/promises'
+import { join } from 'pathe'
+import { builtinViteEnvironments, PoolRunner } from './poolRunner'
+import { ScriptCache, WorkerScripts } from './scriptCache'
 import { stopWatchdog } from './watchdog'
 import { ForksPoolWorker } from './workers/forksWorker'
 import { ThreadsPoolWorker } from './workers/threadsWorker'
@@ -12,21 +15,39 @@ import { VmForksPoolWorker } from './workers/vmForksWorker'
 import { VmThreadsPoolWorker } from './workers/vmThreadsWorker'
 
 const WORKER_START_TIMEOUT = 90_000
+const MAX_SPARE_RUNNERS = 2
+// about the time that a new worker needs to start
+const MAX_CLEANUP_DELAY = 100
+
+// options that run user code or open a port as soon as the worker spawns
+const PRELOAD_OPTIONS_RE =
+  /(?:^|[\s"])(?:-r|--(?:require|import|(?:experimental-)?loader|inspect|experimental-(?:default-)?config-file))/
+const PROFILE_OPTIONS_RE = /(?:^|[\s"])--(?:cpu-|heap-)?prof/
 
 interface Options {
   distPath: string
   teardownTimeout: number
   state: StateManager
+  keepOrder: boolean
 }
 
 interface QueuedTask {
   task: PoolTask
   resolver: ReturnType<typeof withResolvers>
   method: 'run' | 'collect'
+  overtaken: number
 }
 
-interface ActiveTask extends QueuedTask {
+interface ActiveTask extends Omit<QueuedTask, 'overtaken'> {
+  runner: PoolRunner
   cancelTask: (options?: { force: boolean }) => Promise<void>
+}
+
+interface SpareRunner {
+  task: PoolTask
+  method: 'run' | 'collect'
+  runner: PoolRunner
+  discard: () => void
 }
 
 export class Pool {
@@ -36,8 +57,12 @@ export class Pool {
   private queue: QueuedTask[] = []
   private activeTasks: ActiveTask[] = []
   private sharedRunners: PoolRunner[] = []
+  // spawned for the next tasks in the queue, or for the next rerun in watch mode
+  private spares: SpareRunner[] = []
   private exitPromises: Promise<void>[] = []
+  private scriptCache = new ScriptCache()
   private _isCancelling: boolean = false
+  private _isClosed: boolean = false
 
   constructor(
     private options: Options,
@@ -64,7 +89,7 @@ export class Pool {
     // This resolver is used to make the error handling in recursive queue easier.
     const testFinish = withResolvers()
 
-    this.queue.push({ task, resolver: testFinish, method })
+    this.queue.push({ task, resolver: testFinish, method, overtaken: 0 })
     void this.schedule()
 
     await testFinish.promise
@@ -79,14 +104,15 @@ export class Pool {
 
     try {
       let isMemoryLimitReached = false
-      const runner = this.getPoolRunner(task, method)
+      let hasOpenResources = !(task.context.environment.name in builtinViteEnvironments)
+      const runner = this.takeSpareRunner(task, method) ?? this.getPoolRunner(task, method)
 
       // `setMaxWorkers` can replace the map for the next group before this id is freed
       const workerIds = this.workerIds
       const poolId = runner.poolId ?? this.getConcurrencyId()
       runner.poolId = poolId
 
-      const activeTask = { task, resolver, method, cancelTask }
+      const activeTask = { task, resolver, method, runner, cancelTask }
       this.activeTasks.push(activeTask)
 
       // active tasks receive cancel signal and shut down gracefully
@@ -104,6 +130,7 @@ export class Pool {
           if (task.memoryLimit && message.usedMemory) {
             isMemoryLimitReached = message.usedMemory >= task.memoryLimit
           }
+          hasOpenResources ||= !!message.hasOpenResources
           if (message.error) {
             this.options.state.catchError(message.error, 'Test Run Error')
           }
@@ -154,24 +181,20 @@ export class Pool {
 
         // Start running the test in the worker
         runner.request(method, task.context)
+        this.spawnSpareRunners()
       }
 
       await resolver.promise
         .catch((error) => span?.recordException(error))
         .finally(() => span?.end())
 
-      const index = this.activeTasks.indexOf(activeTask)
-      if (index !== -1) {
-        this.activeTasks.splice(index, 1)
-      }
-
       if (
         !task.isolate &&
         runner.isStarted &&
         !isMemoryLimitReached &&
-        this.queue[0]?.task.isolate === false &&
-        isEqualRunner(runner, this.queue[0].task)
+        this.moveReusableTaskToFront(runner)
       ) {
+        this.removeActiveTask(activeTask)
         this.sharedRunners.push(runner)
         return this.schedule()
       }
@@ -187,19 +210,24 @@ export class Pool {
           this.options.teardownTimeout,
         )
 
-        this.exitPromises.push(
-          runner
-            .stop({ force: resolver.isRejected })
-            .finally(() => clearTimeout(id))
-            .catch((error) =>
-              this.logger.error(
-                `[vitest-pool]: Failed to terminate ${task.worker} worker for test files ${formatFiles(task)}.`,
-                error,
-              ),
+        const stopped = runner
+          .stop({ force: resolver.isRejected, shareScripts: this.hasManyQueuedTasks(task) })
+          .finally(() => clearTimeout(id))
+          .catch((error) =>
+            this.logger.error(
+              `[vitest-pool]: Failed to terminate ${task.worker} worker for test files ${formatFiles(task)}.`,
+              error,
             ),
-        )
+          )
+        this.exitPromises.push(stopped)
+
+        // the next file can need the same port or folder, and its worker is ready
+        if (hasOpenResources && this.spares.length) {
+          await Promise.race([stopped, delay(MAX_CLEANUP_DELAY, undefined, { ref: false })])
+        }
       }
 
+      this.removeActiveTask(activeTask)
       workerIds.set(poolId, true)
     }
 
@@ -209,6 +237,12 @@ export class Pool {
     }
 
     return this.schedule()
+  }
+
+  // the next workers start before this one stores its scripts, so they cannot use them
+  private hasManyQueuedTasks({ project }: PoolTask): boolean {
+    let count = 0
+    return this.queue.some(({ task }) => task.project === project && ++count > this.maxWorkers)
   }
 
   async cancel(): Promise<void> {
@@ -229,6 +263,8 @@ export class Pool {
     await Promise.all(this.activeTasks.map((task) => task.cancelTask({ force })))
     this.activeTasks = []
 
+    this.discardSpares()
+
     await Promise.all(this.sharedRunners.map((runner) => runner.stop()))
     this.sharedRunners = []
 
@@ -242,8 +278,129 @@ export class Pool {
   }
 
   async close(): Promise<void> {
+    this._isClosed = true
     await this.cancel()
     stopWatchdog()
+  }
+
+  /**
+   * Spawns the workers of the next isolated test files while the current ones are running.
+   * They only load Vitest and wait, nothing from the user runs until the task starts.
+   */
+  private spawnSpareRunners(): void {
+    for (const { task, method } of this.queue.slice(0, MAX_SPARE_RUNNERS)) {
+      if (!canSpawnEarly(task)) {
+        return
+      }
+      if (!this.spares.some((spare) => spare.task === task)) {
+        this.spawnSpareRunner(task, method)
+      }
+    }
+  }
+
+  /**
+   * Keeps a worker ready for the next run, it is used only if its options are still the same.
+   */
+  prepareRerun(
+    task: PoolTask,
+    method: 'run' | 'collect',
+    options: { preloadEnvironment: boolean },
+  ): void {
+    if (
+      !this._isClosed &&
+      !this._isCancelling &&
+      this.spares.length === 0 &&
+      canSpawnEarly(task) &&
+      // the env file can change before the next run
+      !task.execArgv.some((option) => option.startsWith('--env-file'))
+    ) {
+      this.spawnSpareRunner(task, method, options)
+    }
+  }
+
+  private spawnSpareRunner(
+    task: PoolTask,
+    method: 'run' | 'collect',
+    options?: { preloadEnvironment: boolean },
+  ): void {
+    const runner = this.getPoolRunner(task, method)
+    const spare: SpareRunner = {
+      task,
+      method,
+      runner,
+      // if the spare worker fails, the task spawns a new one and reports its errors
+      discard: () => {
+        if (this.removeSpare(spare)) {
+          this.exitPromises.push(runner.stop({ force: true }).catch(() => {}))
+        }
+      },
+    }
+    this.spares.push(spare)
+    runner.on('error', spare.discard)
+    runner.spawn(options).catch(spare.discard)
+  }
+
+  private takeSpareRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner | undefined {
+    const { name } = task.context.environment
+    const spares = this.spares.filter(
+      (spare) =>
+        spare.method === method &&
+        isEqualSpawn(spare.task, task) &&
+        // a test should not see the modules of another environment
+        (spare.runner.preloadedEnvironment ?? name) === name,
+    )
+    const spare = spares.find((spare) => spare.runner.preloadedEnvironment === name) ?? spares[0]
+    if (!spare) {
+      // spares of the current run match its tasks, so these are left from the previous one
+      this.discardSpares()
+      return undefined
+    }
+    this.removeSpare(spare)
+    spare.runner.off('error', spare.discard)
+    spare.runner.reconfigure(task)
+    return spare.runner
+  }
+
+  private discardSpares(): void {
+    this.spares.slice().forEach((spare) => spare.discard())
+  }
+
+  private removeSpare(spare: SpareRunner): boolean {
+    const index = this.spares.indexOf(spare)
+    if (index === -1) {
+      return false
+    }
+    this.spares.splice(index, 1)
+    return true
+  }
+
+  private moveReusableTaskToFront(runner: PoolRunner): boolean {
+    const index = this.queue.findIndex(
+      ({ task }) => task.isolate === false && isEqualRunner(runner, task),
+    )
+
+    if (index > 0) {
+      const next = this.queue[0]
+      // the limit keeps slow files that need another worker from running last,
+      // but an active worker with the same environment comes back for the file
+      if (
+        this.options.keepOrder ||
+        (next.overtaken >= this.maxWorkers && !this.hasActiveWorker(next.task))
+      ) {
+        return false
+      }
+      next.overtaken++
+      this.queue.unshift(...this.queue.splice(index, 1))
+    }
+
+    return index !== -1
+  }
+
+  private hasActiveWorker(task: PoolTask): boolean {
+    return (
+      !task.isolate &&
+      this.activeTasks.some((active) => !active.task.isolate && isEqualRunner(active.runner, task))
+    )
   }
 
   private getPoolRunner(task: PoolTask, method: 'run' | 'collect'): PoolRunner {
@@ -264,17 +421,18 @@ export class Pool {
       environment: task.context.environment,
       env: task.env,
       execArgv: task.execArgv,
+      getJsdomCache: task.getJsdomCache,
     }
 
     switch (task.worker) {
       case 'forks':
-        return new PoolRunner(options, new ForksPoolWorker(options))
+        return new PoolRunner(options, new ForksPoolWorker(options), this.createScripts(task))
 
       case 'vmForks':
         return new PoolRunner(options, new VmForksPoolWorker(options))
 
       case 'threads':
-        return new PoolRunner(options, new ThreadsPoolWorker(options))
+        return new PoolRunner(options, new ThreadsPoolWorker(options), this.createScripts(task))
 
       case 'vmThreads':
         return new PoolRunner(options, new VmThreadsPoolWorker(options))
@@ -289,6 +447,21 @@ export class Pool {
     }
 
     throw new Error(`Runner ${task.worker} is not supported. Test files: ${formatFiles(task)}.`)
+  }
+
+  private removeActiveTask(task: ActiveTask): void {
+    const index = this.activeTasks.indexOf(task)
+    if (index !== -1) {
+      this.activeTasks.splice(index, 1)
+    }
+  }
+
+  private createScripts({ isolate, env, project }: PoolTask): WorkerScripts | undefined {
+    // V8 coverage is less precise for scripts from the code cache
+    if (!isolate || env.NODE_DISABLE_COMPILE_CACHE || env.NODE_V8_COVERAGE) {
+      return undefined
+    }
+    return new WorkerScripts(this.scriptCache, join(project.tmpDir, 'scripts'))
   }
 
   private getConcurrencyId() {
@@ -333,6 +506,36 @@ function withResolvers() {
   }
 
   return resolver
+}
+
+function canSpawnEarly({ worker, isolate, project, env, execArgv }: PoolTask): boolean {
+  if (!isolate || (worker !== 'forks' && worker !== 'threads')) {
+    return false
+  }
+  // nothing else should use the CPU while a benchmark is running
+  if (project.config.benchmark.enabled) {
+    return false
+  }
+  // a waiting worker adds its idle time to the profile
+  if ([...execArgv, env.NODE_OPTIONS ?? ''].some((options) => PROFILE_OPTIONS_RE.test(options))) {
+    return false
+  }
+  return !hasPreloadOptions(project.config.execArgv, env)
+}
+
+export function hasPreloadOptions(execArgv: string[], env: PoolTask['env']): boolean {
+  return [...execArgv, env.NODE_OPTIONS ?? ''].some((options) => PRELOAD_OPTIONS_RE.test(options))
+}
+
+function isEqualSpawn(a: PoolTask, b: PoolTask): boolean {
+  return (
+    a === b ||
+    (a.project === b.project &&
+      a.worker === b.worker &&
+      a.isolate === b.isolate &&
+      deepEqual(a.execArgv, b.execArgv) &&
+      deepEqual(a.env, b.env))
+  )
 }
 
 function formatFiles(task: PoolTask) {

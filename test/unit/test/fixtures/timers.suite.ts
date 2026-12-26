@@ -11,15 +11,26 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FakeTimers } from '../../../../packages/vitest/src/integrations/mock/timers'
+import { FakeTimers as BaseFakeTimers } from '../../../../packages/vitest/src/integrations/mock/timers'
 
 class FakeDate extends Date {}
+
+const instances: BaseFakeTimers[] = []
+
+class FakeTimers extends BaseFakeTimers {
+  constructor(options: ConstructorParameters<typeof BaseFakeTimers>[0]) {
+    super(options)
+    instances.push(this)
+  }
+}
 
 const isChildProcess = !!process.send
 
 describe('FakeTimers', () => {
   afterEach(() => {
     vi.useRealTimers()
+    // the fakes are installed on the real `process`, which test files share in vm pools
+    instances.splice(0).reverse().forEach((timers) => timers.dispose())
   })
 
   describe('construction', () => {

@@ -1,14 +1,16 @@
 import { expect, test } from 'vitest'
 import { runInlineTests } from '../../test-utils'
 
-// the preload keeps the worker from starting until the server transformed `dep.js`,
-// which only happens before the worker requests it if the server prewarms the graph
+// `wait.mjs` blocks the worker until the server transformed `dep.js`, which
+// only happens before the worker requests it if the server prewarms the graph
 function runPrewarmTest(options: {
   pool: string
   prewarmed: boolean
   timeout: number
   test?: string
+  waitIn?: 'preload' | 'test file'
 }) {
+  const { waitIn = 'preload' } = options
   return runInlineTests({
     'wait.mjs': `
       import { existsSync } from 'node:fs'
@@ -35,7 +37,7 @@ function runPrewarmTest(options: {
         }],
         test: {
           pool: '${options.pool}',
-          execArgv: ['--import', new URL('./wait.mjs', import.meta.url).href],
+          ${waitIn === 'preload' ? `execArgv: ['--import', new URL('./wait.mjs', import.meta.url).href],` : ''}
           ${options.test ?? ''}
         },
       })
@@ -43,6 +45,7 @@ function runPrewarmTest(options: {
     'dep.js': `export const dep = 'dep'`,
     'basic.test.js': `
       import { expect, test } from 'vitest'
+      ${waitIn === 'test file' ? `import './wait.mjs'` : ''}
       import { dep } from './dep.js'
 
       test('prewarmed', () => {
@@ -77,6 +80,27 @@ test.for(['forks', 'threads'] as const)(
       prewarmed: false,
       timeout: 500,
       test: 'isolate: false, maxWorkers: 1,',
+    })
+
+    expect(stderr).toBe('')
+    expect(testTree()).toMatchInlineSnapshot(`
+      {
+        "basic.test.js": {
+          "prewarmed": "passed",
+        },
+      }
+    `)
+  },
+)
+
+test.for(['vmForks', 'vmThreads'] as const)(
+  '%s pool transforms the test file imports before the worker requests them',
+  async (pool) => {
+    const { stderr, testTree } = await runPrewarmTest({
+      pool,
+      prewarmed: true,
+      timeout: 5000,
+      waitIn: 'test file',
     })
 
     expect(stderr).toBe('')

@@ -7,13 +7,15 @@ outline: deep
 
 - **Type:** `number | string`
 - **Default:**
-  - if [`watch`](/config/watch) is disabled, uses all available parallelism minus one core for the main thread (minimum 1)
+  - if [`watch`](/config/watch) is disabled, uses all available parallelism minus one core for the main thread, or both cores if there are only two (minimum 1)
   - if [`watch`](/config/watch) is enabled, uses half of all available parallelism (minimum 1)
 
 Defines the maximum concurrency for test workers. Accepts either a number or a percentage string.
 
 - Number: spawns up to the specified number of workers.
 - Percentage string (e.g., "50%"): computes the worker count as the given percentage of the machine’s available parallelism.
+
+With [`isolate`](/config/isolate), the `forks` and `threads` pools also start up to two more workers while the others are busy. They load Vitest and wait, and run your code only after another worker finishes. In watch mode, one worker also stays ready for the next rerun.
 
 ## Example
 
